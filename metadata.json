@@ -1,0 +1,6 @@
+{
+  "name": "Fida Car",
+  "description": "Neon landscape car dashboard with princess avatar, live GPS speedometer, trip odometer, road speed-limit alerts, voice commands, and BYO-key streaming AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

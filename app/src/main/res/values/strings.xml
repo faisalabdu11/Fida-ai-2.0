@@ -1,0 +1,33 @@
+<resources>
+    <string name="app_name">Fida Car</string>
+    <string name="trip_channel_name">Fida trip</string>
+    <string name="status_online">Online</string>
+    <string name="status_offline">Offline</string>
+    <string name="label_trip_distance">Trip Distance</string>
+    <string name="label_average_speed">Average Speed</string>
+    <string name="label_current_range">Current Range</string>
+    <string name="label_odo">ODO</string>
+    <string name="label_unit_kmh">km/h</string>
+    <string name="label_limit">LIMIT</string>
+    <string name="label_music">Music</string>
+    <string name="label_navigate">Navigate</string>
+    <string name="placeholder_ask_ai">Ask AI Anything...</string>
+    <string name="bubble_drive_safe">Drive safe! ✨</string>
+    <string name="cd_princess_avatar">Fida princess avatar</string>
+    <string name="cd_speed_warning_image">Princess slowing down the car</string>
+    <string name="cd_cycle_theme">Cycle theme</string>
+    <string name="cd_settings">Settings</string>
+    <string name="cd_speed_limit_sign">Speed limit sign</string>
+    <string name="cd_previous_track">Previous track</string>
+    <string name="cd_play_pause">Play or pause</string>
+    <string name="cd_next_track">Next track</string>
+    <string name="cd_microphone">Voice microphone</string>
+    <string name="cd_language">Switch language</string>
+    <string name="cd_send">Send message</string>
+    <string name="cd_trip_distance">Trip distance</string>
+    <string name="cd_average_speed">Average speed</string>
+    <string name="cd_current_range">Current fuel range</string>
+    <string name="cd_odometer">Odometer</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_remove_key">Remove AI key</string>
+</resources>
