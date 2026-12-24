@@ -51,6 +51,10 @@ object CommandRouter {
     private val langRegex = Regex("(urdu|english|arabic|اردو|عربی|انگریزی|الإنجليزية|العربية|الأردية)", RegexOption.IGNORE_CASE)
     private val langVerbRegex = Regex("(speak|talk|switch|change|بولو|بات|بولیں|بات کرو|تحدث|غير|بدل)", RegexOption.IGNORE_CASE)
     private val mapsRegex = Regex("(\\bmaps?\\b|نقشہ|خريطة|خریطہ)", RegexOption.IGNORE_CASE)
+    private val callRegex = Regex(
+        "(\\bcall\\b|\\bdial\\b|phone|کال ملا|کال کرو|فون ملا|فون کرو|اتصل ب|اتصل|اتصال ب)",
+        RegexOption.IGNORE_CASE
+    )
     private val wakeRegex = Regex("^(hey\\s+)?(fida|فدا)[\\s,.:!]*(.*)$", RegexOption.IGNORE_CASE)
 
     fun text(lang: AppLanguage, key: String, value: Any? = null): String {
@@ -94,7 +98,11 @@ object CommandRouter {
         onSetLanguage: (AppLanguage) -> Unit,
         onSetMuted: (Boolean) -> Unit,
         onMediaKey: (Int) -> Unit,
-        onOpenMaps: (String?) -> Unit
+        onOpenMaps: (String?) -> Unit,
+        onStopNav: () -> Unit = {},
+        onSearchNearby: (String, String) -> Unit = { _, _ -> },
+        onAltRoutes: () -> Unit = {},
+        onCallTarget: (String) -> Unit = {}
     ): Outcome {
         var input = raw.trim()
         if (input.isEmpty()) return Outcome.Handled
@@ -148,6 +156,57 @@ object CommandRouter {
             return Outcome.LocalReply(text(lang, "music"), AvatarPose.CHEER)
         }
 
+        if (Regex("(stop navigation|cancel navigation|stop route|end navigation|نیویگیشن بند|إيقاف الملاحة|أوقف الملاحة)", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
+            onStopNav()
+            return Outcome.LocalReply(text(lang, "navstopped"), AvatarPose.WAVE)
+        }
+
+        if (Regex("(alternative route|other route|alternate route|دوسرا راستہ|مسار بديل|مسارات بديلة)", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
+            onAltRoutes()
+            return Outcome.LocalReply(text(lang, "altroutes"), AvatarPose.WAND)
+        }
+
+        if (Regex("(how many (km|kilomet)|remaining|distance left|کتنے کلومیٹر باقی|کم مسافة متبقية|المسافة المتبقية)", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
+            val rem = state.distanceRemainingMeters
+            return if (rem > 0) {
+                val km = String.format(Locale.US, "%.1f", rem / 1000.0)
+                Outcome.LocalReply(text(lang, "remdist", km), AvatarPose.WINK)
+            } else {
+                Outcome.LocalReply(text(lang, "nonav"), AvatarPose.SHY)
+            }
+        }
+
+        if (Regex("(when will i arrive|how long until|eta\\b|arrival time|کب پہنچ|متى سأصل|وقت الوصول)", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
+            val eta = state.remainingEtaText.ifBlank { state.navRoutes.getOrNull(state.activeRouteIndex)?.etaText.orEmpty() }
+            return if (eta.isNotBlank()) {
+                Outcome.LocalReply(text(lang, "eta", eta), AvatarPose.WINK)
+            } else {
+                Outcome.LocalReply(text(lang, "nonav"), AvatarPose.SHY)
+            }
+        }
+
+        if (Regex("(current location|where am i|show my location|میرا مقام|موقعي الحالي|أين أنا)", RegexOption.IGNORE_CASE).containsMatchIn(low)) {
+            return Outcome.LocalReply(text(lang, "maps")) { onOpenMaps(null) }
+        }
+
+        val nearbyMap = listOf(
+            Regex("(nearest|closest|find).*(petrol|gas|fuel|پیٹرول|وقود|بنزين)", RegexOption.IGNORE_CASE) to ("gas_station" to "petrol"),
+            Regex("(nearest|closest|find).*(hospital|emergency|ہسپتال|مستشفى)", RegexOption.IGNORE_CASE) to ("hospital" to "hospital"),
+            Regex("(nearest|closest|find).*(mosque|masjid|مسجد)", RegexOption.IGNORE_CASE) to ("mosque" to "mosque"),
+            Regex("(nearest|closest|find).*(restaurant|food|کھانا|مطعم)", RegexOption.IGNORE_CASE) to ("restaurant" to "restaurant"),
+            Regex("(nearest|closest|find).*(hotel|ہوٹل|فندق)", RegexOption.IGNORE_CASE) to ("lodging" to "hotel"),
+            Regex("(nearest|closest|find).*(parking|پارکنگ|موقف|مواقف)", RegexOption.IGNORE_CASE) to ("parking" to "parking"),
+            Regex("(nearest|closest|find).*(atm|cash|صراف)", RegexOption.IGNORE_CASE) to ("atm" to "atm"),
+            Regex("(nearest|closest|find).*(mall|shopping|مال|مركز تجاري)", RegexOption.IGNORE_CASE) to ("shopping_mall" to "mall")
+        )
+        for ((rx, pair) in nearbyMap) {
+            if (rx.containsMatchIn(low)) {
+                return Outcome.LocalReply(text(lang, "finding"), AvatarPose.WAND) {
+                    onSearchNearby(pair.first, pair.second)
+                }
+            }
+        }
+
         if (navRegex.containsMatchIn(low)) {
             val dest = low.replace(navRegex, " ")
                 .replace(Regex("\\b(please|the|to)\\b", RegexOption.IGNORE_CASE), " ")
@@ -158,6 +217,15 @@ object CommandRouter {
             } else {
                 Outcome.LocalReply(text(lang, "maps")) { onOpenMaps(null) }
             }
+        }
+
+        if (callRegex.containsMatchIn(low)) {
+            val target = input.replace(callRegex, " ")
+                .replace(Regex("(کو|دو|دیں|ملا|کرو|please|to|a|the)", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            onCallTarget(target)
+            return Outcome.Handled
         }
 
         if (mapsRegex.containsMatchIn(low)) {
@@ -222,7 +290,17 @@ object CommandRouter {
         "nav" to "Opening navigation.",
         "maps" to "Opening maps.",
         "music" to "Done.",
-        "lang" to "Okay, English."
+        "lang" to "Okay, English.",
+        "navstopped" to "Navigation stopped.",
+        "altroutes" to "Showing available routes.",
+        "remdist" to "About {n} kilometres remaining.",
+        "eta" to "Estimated arrival is {n}.",
+        "nonav" to "No active route right now.",
+        "finding" to "Searching nearby on the map.",
+        "calling" to "Opening dialer for {n}.",
+        "dialer" to "Opening the phone dialer.",
+        "call_not_found" to "I couldn't find {n} in your contacts.",
+        "call_perm" to "Allow Contacts permission in GPS check so I can call by name."
     )
 
     private val urStrings = mapOf(
@@ -243,7 +321,17 @@ object CommandRouter {
         "nav" to "نیویگیشن کھول رہی ہوں۔",
         "maps" to "میپ کھول رہی ہوں۔",
         "music" to "ہو گیا۔",
-        "lang" to "ٹھیک ہے، اردو۔"
+        "lang" to "ٹھیک ہے، اردو۔",
+        "navstopped" to "نیویگیشن بند کر دی ہے۔",
+        "altroutes" to "متبادل راستے دکھا رہی ہوں۔",
+        "remdist" to "تقریباً {n} کلومیٹر باقی ہیں۔",
+        "eta" to "پہنچنے کا متوقع وقت {n} ہے۔",
+        "nonav" to "ابھی کوئی راستہ فعال نہیں ہے۔",
+        "finding" to "نقشے پر قریبی مقام تلاش کر رہی ہوں۔",
+        "calling" to "{n} کے لیے ڈائلر کھول رہی ہوں۔",
+        "dialer" to "فون ڈائلر کھول رہی ہوں۔",
+        "call_not_found" to "رابطوں میں {n} نہیں ملا۔",
+        "call_perm" to "نام سے کال ملانے کے لیے GPS چیک میں Contacts کی اجازت دیں۔"
     )
 
     private val arStrings = mapOf(
@@ -264,7 +352,17 @@ object CommandRouter {
         "nav" to "جارٍ فتح الملاحة.",
         "maps" to "جارٍ فتح الخريطة.",
         "music" to "تم.",
-        "lang" to "حسناً، العربية."
+        "lang" to "حسناً، العربية.",
+        "navstopped" to "تم إيقاف الملاحة.",
+        "altroutes" to "جارٍ عرض المسارات البديلة.",
+        "remdist" to "المتبقي حوالي {n} كيلومتر.",
+        "eta" to "وقت الوصول المتوقع {n}.",
+        "nonav" to "لا يوجد مسار نشط حالياً.",
+        "finding" to "جارٍ البحث عن أقرب مكان على الخريطة.",
+        "calling" to "جارٍ فتح الاتصال لـ {n}.",
+        "dialer" to "جارٍ فتح لوحة الاتصال.",
+        "call_not_found" to "لم أجد {n} في جهات الاتصال.",
+        "call_perm" to "اسمح بإذن جهات الاتصال من فحص GPS للاتصال بالاسم."
     )
 
     private val enWarn = mapOf(

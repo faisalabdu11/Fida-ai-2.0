@@ -13,6 +13,13 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
+/**
+ * Repaired native Android SpeechRecognizer helper.
+ * - Prevents duplicate submissions with session generation + delivered flag
+ * - Recovers cleanly from ERROR_RECOGNIZER_BUSY / ERROR_CLIENT by recreating recognizer
+ * - Emits live partial transcription and clear normalized error codes
+ * - Cleans up all pending Handler callbacks to prevent leaks
+ */
 class SpeechHelper(
     context: Context,
     private val onListeningChanged: (Boolean) -> Unit,
@@ -25,6 +32,12 @@ class SpeechHelper(
     private val ui = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var lastRmsMs = 0L
+    private var sessionGen = 0
+    private var activeGen = -1
+    private var resultDelivered = false
+    private var lastPartialText = ""
+    private var isListeningFlag = false
+    private var pendingStart: Runnable? = null
 
     fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(ctx)
 
@@ -33,48 +46,96 @@ class SpeechHelper(
 
     fun startListening(languageTag: String) {
         ui.post {
-            if (!isAvailable()) {
-                onListeningChanged(false)
-                onError("Voice recognition unavailable")
-                return@post
-            }
+            cancelPendingStart()
             if (!hasMicPermission()) {
+                isListeningFlag = false
                 onListeningChanged(false)
-                onError("Mic permission needed")
+                onError("MIC_PERMISSION_NEEDED")
                 return@post
             }
-            val sr = ensureRecognizer()
-            runCatching { sr.cancel() }
+            if (!isAvailable()) {
+                isListeningFlag = false
+                onListeningChanged(false)
+                onError("VOICE_UNAVAILABLE")
+                return@post
+            }
 
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag.ifEmpty { "ur-PK" })
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                if (Build.VERSION.SDK_INT >= 33) {
-                    putExtra("android.speech.extra.ENABLE_LANGUAGE_DETECTION", true)
+            // If a session is currently active, cancel it and wait briefly before restarting
+            val wasBusy = isListeningFlag
+            if (wasBusy) {
+                activeGen = -1
+                runCatching { recognizer?.cancel() }
+                isListeningFlag = false
+            }
+
+            val myGen = ++sessionGen
+            val startTask = Runnable {
+                if (myGen != sessionGen) return@Runnable
+                activeGen = myGen
+                resultDelivered = false
+                lastPartialText = ""
+                val sr = ensureRecognizer()
+                val intent = createRecognizerIntent(languageTag, includeHeadlessExtras = true)
+                isListeningFlag = true
+                onPartialText("")
+                onListeningChanged(true)
+                runCatching {
+                    sr.startListening(intent)
+                }.onFailure {
+                    // Recreate recognizer once if the binder died or threw
+                    recreateRecognizer()
+                    runCatching { recognizer?.startListening(intent) }.onFailure {
+                        activeGen = -1
+                        isListeningFlag = false
+                        onListeningChanged(false)
+                        onError("VOICE_UNAVAILABLE")
+                    }
                 }
             }
-            onListeningChanged(true)
-            runCatching { sr.startListening(intent) }.onFailure {
-                onListeningChanged(false)
+            pendingStart = startTask
+            if (wasBusy) {
+                ui.postDelayed(startTask, 220L)
+            } else {
+                startTask.run()
             }
         }
     }
 
     fun stopListening() {
         ui.post {
+            cancelPendingStart()
+            sessionGen++
+            activeGen = -1
+            lastPartialText = ""
+            isListeningFlag = false
+            // Calling cancel() alone avoids wedging car head-unit recognizers in ERROR_RECOGNIZER_BUSY
             runCatching { recognizer?.cancel() }
-            onListeningChanged(false)
             onPartialText("")
+            onListeningChanged(false)
         }
     }
 
     fun destroy() {
         ui.post {
+            cancelPendingStart()
+            sessionGen++
+            activeGen = -1
+            lastPartialText = ""
+            isListeningFlag = false
             runCatching { recognizer?.destroy() }
             recognizer = null
         }
+    }
+
+    private fun cancelPendingStart() {
+        pendingStart?.let { ui.removeCallbacks(it) }
+        pendingStart = null
+    }
+
+    private fun recreateRecognizer() {
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+        ensureRecognizer()
     }
 
     private fun ensureRecognizer(): SpeechRecognizer {
@@ -83,7 +144,9 @@ class SpeechHelper(
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
+
                 override fun onRmsChanged(rmsdB: Float) {
+                    if (activeGen != sessionGen) return
                     val now = SystemClock.uptimeMillis()
                     if (now - lastRmsMs > 55L) {
                         lastRmsMs = now
@@ -97,35 +160,105 @@ class SpeechHelper(
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
                 override fun onPartialResults(partialResults: Bundle?) {
-                    val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val text = list?.firstOrNull().orEmpty()
-                    if (text.isNotEmpty()) onPartialText(text)
+                    if (activeGen != sessionGen || resultDelivered) return
+                    val text = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        .orEmpty()
+                        .trim()
+                    if (text.isNotEmpty()) {
+                        lastPartialText = text
+                        onPartialText(text)
+                    }
                 }
 
                 override fun onResults(results: Bundle?) {
-                    val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val text = list?.firstOrNull().orEmpty().trim()
+                    if (activeGen != sessionGen || resultDelivered) return
+                    resultDelivered = true
+                    activeGen = -1
+                    isListeningFlag = false
+                    val text = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        .orEmpty()
+                        .trim()
+                        .ifEmpty { lastPartialText }
+                    lastPartialText = ""
                     onPartialText("")
                     onListeningChanged(false)
                     if (text.isNotEmpty()) {
                         onResult(text)
                     } else {
-                        onError(null)
+                        onError("VOICE_NO_MATCH")
                     }
                 }
 
                 override fun onError(error: Int) {
+                    if (activeGen != sessionGen) return
+                    // Ignore cancellation errors fired during intentional restarts
+                    if (error == SpeechRecognizer.ERROR_CLIENT && resultDelivered) return
+                    val salvaged = lastPartialText.trim()
+                    lastPartialText = ""
+                    activeGen = -1
+                    isListeningFlag = false
                     onPartialText("")
                     onListeningChanged(false)
-                    val msg = if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                        "MIC_PERMISSION_NEEDED"
-                    } else {
-                        null
+
+                    // Car head units often fire NO_MATCH/TIMEOUT after already giving good partial text
+                    if (!resultDelivered && salvaged.isNotEmpty() &&
+                        (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                            error == SpeechRecognizer.ERROR_CLIENT)
+                    ) {
+                        resultDelivered = true
+                        onResult(salvaged)
+                        return
                     }
-                    onError(msg)
+
+                    val code = when (error) {
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "MIC_PERMISSION_NEEDED"
+                        SpeechRecognizer.ERROR_AUDIO -> "VOICE_AUDIO"
+                        SpeechRecognizer.ERROR_NETWORK,
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "VOICE_NETWORK"
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                            recreateRecognizer()
+                            "VOICE_BUSY"
+                        }
+                        SpeechRecognizer.ERROR_CLIENT -> {
+                            recreateRecognizer()
+                            null
+                        }
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "VOICE_NO_MATCH"
+                        SpeechRecognizer.ERROR_SERVER -> {
+                            recreateRecognizer()
+                            "VOICE_NETWORK"
+                        }
+                        else -> null
+                    }
+                    onError(code)
                 }
             })
             recognizer = sr
+        }
+    }
+
+    companion object {
+        fun createRecognizerIntent(languageTag: String, includeHeadlessExtras: Boolean = false): Intent {
+            val tag = languageTag.ifEmpty { "ur-PK" }
+            return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                if (includeHeadlessExtras) {
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                } else {
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Fida Car")
+                }
+            }
         }
     }
 }

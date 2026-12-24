@@ -77,6 +77,7 @@ fun SettingsSheet(
     onSetOdoKm: (Double) -> Unit,
     onRequestBackgroundLocation: () -> Unit,
     onIgnoreBatteryOpt: () -> Unit,
+    onSetHomeTheme: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onClose)
@@ -143,9 +144,47 @@ fun SettingsSheet(
             CheckRow(str.wakeWordOnly, cfg.wakeWord) { v ->
                 onUpdateConfig { it.copy(wakeWord = v) }
             }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "${str.speechSpeedLabel}: ${String.format(java.util.Locale.US, "%.2fx", cfg.speechRate)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textMuted
+            )
+            Slider(
+                value = cfg.speechRate,
+                onValueChange = { r -> onUpdateConfig { it.copy(speechRate = r.coerceIn(0.65f, 1.5f)) } },
+                valueRange = 0.65f..1.5f,
+                colors = SliderDefaults.colors(thumbColor = palette.accent1, activeTrackColor = palette.accent1)
+            )
+            if (state.availableVoices.isNotEmpty()) {
+                Text(str.voiceSelectLabel, style = MaterialTheme.typography.bodyMedium, color = palette.textMuted)
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val options = listOf("" to str.voiceDefault) + state.availableVoices.take(3).map { it to it.takeLast(10) }
+                    options.forEach { (voiceKey, label) ->
+                        val selected = cfg.ttsVoiceName == voiceKey
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) palette.accent1.copy(alpha = 0.22f) else Color(0xFF101A38))
+                                .border(1.dp, if (selected) palette.accent1 else palette.borderSoft, RoundedCornerShape(10.dp))
+                                .clickable { onUpdateConfig { it.copy(ttsVoiceName = voiceKey) } }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(label, color = palette.textPrimary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
 
             // THEME / RGB DISPLAY
             SectionHeader(str.sectionTheme)
+            CheckRow(str.nightModeLabel, cfg.nightMode) { v ->
+                onUpdateConfig { it.copy(nightMode = v) }
+            }
             val themes = AppThemeId.entries
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (row in themes.chunked(2)) {
@@ -358,6 +397,20 @@ fun SettingsSheet(
                     onClick = onIgnoreBatteryOpt
                 )
             }
+
+            // ALWAYS-ON HOME THEME / LAUNCHER
+            SectionHeader(str.sectionAlwaysOn)
+            Text(
+                text = str.alwaysOnNote,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textMuted
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SecondarySettingsButton(
+                text = if (state.permStatus.isDefaultHome) str.homeThemeActive else str.setHomeThemeBtn,
+                onClick = onSetHomeTheme,
+                modifier = Modifier.testTag("set_home_theme_button")
+            )
 
             Spacer(modifier = Modifier.height(20.dp))
             PrimaryGradientButton(

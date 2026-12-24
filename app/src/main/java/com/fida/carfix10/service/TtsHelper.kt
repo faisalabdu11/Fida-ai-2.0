@@ -3,13 +3,16 @@ package com.fida.carfix10.service
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import com.fida.carfix10.data.TtsInfo
 import java.io.File
 import java.io.FileOutputStream
@@ -22,9 +25,13 @@ import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
 /**
- * Native text-to-speech for car head-units:
- * 1) Tries system default engine, then Google TTS, then every installed TTS engine.
- * 2) Falls back to online TTS MP3 playback when local engine fails or stays silent.
+ * Repaired native Android Text-to-Speech engine:
+ * - AudioFocus ducking for car head units
+ * - Clean timeout cancellation (no handler leaks)
+ * - Pause / Resume support (native MediaPlayer pause + chunked TTS resume)
+ * - Speech rate & voice selection controls
+ * - Automatic cancellation of previous speech (zero overlap)
+ * - Online MP3 fallback for ur / ar / en when device TTS lacks voice or fails
  */
 class TtsHelper(
     context: Context,
@@ -32,6 +39,7 @@ class TtsHelper(
 ) {
     private val ctx = context.applicationContext
     private val ui = Handler(Looper.getMainLooper())
+    private val audioManager = ctx.getSystemService(AudioManager::class.java)
 
     private var tts: TextToSpeech? = null
     private var ready = false
@@ -40,11 +48,18 @@ class TtsHelper(
     private var lastErr = ""
     private var engines: List<String> = emptyList()
     private val waiting = mutableListOf<() -> Unit>()
+    private var preferredVoiceName: String = ""
 
     private var curId: String? = null
     private var curText = ""
     private var curLang = ""
+    private var curRate = 1.0f
+    private var curPitch = 1.08f
     private var started = false
+    private var isPaused = false
+    private var initTimeoutRunnable: Runnable? = null
+    private var silenceWatchdog: Runnable? = null
+    private var focusRequest: AudioFocusRequest? = null
 
     @Volatile
     private var onlineGen = 0
@@ -58,6 +73,23 @@ class TtsHelper(
 
     fun warmUp() {
         ui.post { ensure(null) }
+    }
+
+    fun setPreferredVoice(voiceName: String) {
+        preferredVoiceName = voiceName
+    }
+
+    fun availableVoiceNames(langCode: String): List<String> {
+        val engine = tts ?: return emptyList()
+        if (!ready) return emptyList()
+        return runCatching {
+            val all: Set<Voice> = engine.voices ?: return emptyList()
+            val prefix = langCode.lowercase(Locale.ROOT).take(2)
+            all.filter { it.locale?.language?.lowercase(Locale.ROOT) == prefix }
+                .sortedBy { it.isNetworkConnectionRequired }
+                .map { it.name }
+                .take(8)
+        }.getOrDefault(emptyList())
     }
 
     private fun ensure(then: (() -> Unit)?) {
@@ -90,6 +122,7 @@ class TtsHelper(
 
     private fun flush() {
         initializing = false
+        clearInitTimeout()
         val callbacks = waiting.toList()
         waiting.clear()
         for (cb in callbacks) {
@@ -97,7 +130,54 @@ class TtsHelper(
         }
     }
 
+    private fun clearInitTimeout() {
+        initTimeoutRunnable?.let { ui.removeCallbacks(it) }
+        initTimeoutRunnable = null
+    }
+
+    private fun clearSilenceWatchdog() {
+        silenceWatchdog?.let { ui.removeCallbacks(it) }
+        silenceWatchdog = null
+    }
+
+    private fun requestAudioFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                    .also { focusRequest = it }
+                audioManager?.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager?.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { audioManager?.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager?.abandonAudioFocus(null)
+            }
+        }
+    }
+
     private fun tryEngine(index: Int) {
+        clearInitTimeout()
         if (index >= engines.size) {
             ready = false
             flush()
@@ -110,6 +190,7 @@ class TtsHelper(
         val fail = {
             if (!done) {
                 done = true
+                clearInitTimeout()
                 lastErr = "engine fail: ${pkg.ifEmpty { "default" }}"
                 runCatching { holder?.shutdown() }
                 tryEngine(index + 1)
@@ -120,6 +201,7 @@ class TtsHelper(
             val listener = TextToSpeech.OnInitListener { status ->
                 ui.post {
                     if (done) return@post
+                    clearInitTimeout()
                     val me = holder
                     if (status != TextToSpeech.SUCCESS || me == null) {
                         fail()
@@ -134,6 +216,7 @@ class TtsHelper(
                         override fun onStart(utteranceId: String) {
                             ui.post {
                                 if (utteranceId == curId) {
+                                    clearSilenceWatchdog()
                                     started = true
                                     onEvent(utteranceId, "start", "")
                                 }
@@ -142,8 +225,10 @@ class TtsHelper(
 
                         override fun onDone(utteranceId: String) {
                             ui.post {
-                                if (utteranceId == curId) {
+                                if (utteranceId == curId && !isPaused) {
+                                    clearSilenceWatchdog()
                                     curId = null
+                                    abandonAudioFocus()
                                     onEvent(utteranceId, "done", "")
                                 }
                             }
@@ -163,7 +248,9 @@ class TtsHelper(
                 }
             }
             holder = if (pkg.isEmpty()) TextToSpeech(ctx, listener) else TextToSpeech(ctx, listener, pkg)
-            ui.postDelayed({ fail() }, 5000L)
+            val timeout = Runnable { fail() }
+            initTimeoutRunnable = timeout
+            ui.postDelayed(timeout, 5000L)
         } catch (_: Exception) {
             fail()
         }
@@ -171,47 +258,94 @@ class TtsHelper(
 
     private fun engineFailed(id: String?) {
         ui.post {
-            if (id != null && id == curId) {
+            if (id != null && id == curId && !isPaused) {
+                clearSilenceWatchdog()
                 onlineFallback(curText, curLang, id)
             }
         }
     }
 
-    fun speak(text: String, lang: String, rate: Float = 1.02f, pitch: Float = 1.08f, id: String) {
+    fun speak(text: String, lang: String, rate: Float = 1.0f, pitch: Float = 1.08f, id: String) {
         ui.post { ensure { doSpeak(text, lang, rate, pitch, id) } }
+    }
+
+    fun pause(): Boolean {
+        if (isPaused) return true
+        isPaused = true
+        clearSilenceWatchdog()
+        val player = mp
+        if (player != null) {
+            runCatching {
+                if (player.isPlaying) player.pause()
+            }
+            return true
+        }
+        runCatching { tts?.stop() }
+        return curId != null
+    }
+
+    fun resume(): Boolean {
+        if (!isPaused) return false
+        isPaused = false
+        val player = mp
+        if (player != null) {
+            runCatching { player.start() }
+            return true
+        }
+        val id = curId
+        if (id != null && curText.isNotBlank()) {
+            doSpeak(curText, curLang, curRate, curPitch, id)
+            return true
+        }
+        return false
     }
 
     private fun doSpeak(text: String, lang: String, rate: Float, pitch: Float, id: String) {
         stopInternal()
+        isPaused = false
         curId = id
         curText = text
         curLang = lang
+        curRate = rate.coerceIn(0.6f, 1.8f)
+        curPitch = pitch.coerceIn(0.6f, 1.6f)
         started = false
         if (curText.isBlank()) {
             curId = null
             onEvent(id, "done", "")
             return
         }
+        requestAudioFocus()
         val engine = tts
         if (ready && engine != null) {
             val useLocale = pickLocale(engine, curLang, curText)
             if (useLocale != null) {
                 try {
                     engine.language = useLocale
-                    engine.setSpeechRate(rate.coerceIn(0.3f, 2f))
-                    engine.setPitch(pitch.coerceIn(0.3f, 2f))
+                    applyPreferredVoice(engine, useLocale)
+                    engine.setSpeechRate(curRate)
+                    engine.setPitch(curPitch)
+                    runCatching {
+                        engine.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                    }
                     val params = Bundle().apply {
                         putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
                         putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
                     }
                     val trimmed = if (curText.length > 3500) curText.substring(0, 3500) else curText
                     if (engine.speak(trimmed, TextToSpeech.QUEUE_FLUSH, params, id) == TextToSpeech.SUCCESS) {
-                        ui.postDelayed({
-                            if (id == curId && !started) {
+                        val wd = Runnable {
+                            if (id == curId && !started && !isPaused) {
                                 runCatching { engine.stop() }
                                 onlineFallback(curText, curLang, id)
                             }
-                        }, 6000L)
+                        }
+                        silenceWatchdog = wd
+                        ui.postDelayed(wd, 6000L)
                         return
                     }
                 } catch (e: Exception) {
@@ -220,6 +354,17 @@ class TtsHelper(
             }
         }
         onlineFallback(curText, curLang, id)
+    }
+
+    private fun applyPreferredVoice(engine: TextToSpeech, locale: Locale) {
+        val want = preferredVoiceName.trim()
+        if (want.isEmpty()) return
+        runCatching {
+            val match = engine.voices?.firstOrNull {
+                it.name == want && it.locale?.language == locale.language
+            }
+            if (match != null) engine.voice = match
+        }
     }
 
     private fun pickLocale(engine: TextToSpeech, lang: String, text: String): Locale? {
@@ -250,14 +395,18 @@ class TtsHelper(
     }
 
     private fun stopInternal() {
+        isPaused = false
+        clearSilenceWatchdog()
         curId = null
         onlineGen++
         runCatching { tts?.stop() }
         playLatch?.countDown()
         runCatching { mp?.stop() }
+        abandonAudioFocus()
     }
 
     fun shutdown() {
+        clearInitTimeout()
         stopInternal()
         runCatching { tts?.shutdown() }
         tts = null
@@ -292,13 +441,17 @@ class TtsHelper(
                 }
                 if (gen == onlineGen) {
                     curId = null
-                    ui.post { onEvent(id, "done", "") }
+                    ui.post {
+                        abandonAudioFocus()
+                        onEvent(id, "done", "")
+                    }
                 }
             } catch (e: Exception) {
                 if (gen == onlineGen) {
                     lastErr = "online: ${e.message}"
                     curId = null
                     ui.post {
+                        abandonAudioFocus()
                         onEvent(id, "error", "Speech engine unavailable (${e.message})")
                     }
                 }
@@ -373,8 +526,8 @@ class TtsHelper(
             }
             player.prepare()
             if (gen != onlineGen) return
-            player.start()
-            latch.await(maxOf(5000L, player.duration + 4000L), TimeUnit.MILLISECONDS)
+            if (!isPaused) player.start()
+            latch.await(maxOf(15000L, player.duration + 12000L), TimeUnit.MILLISECONDS)
         } finally {
             mp = null
             playLatch = null

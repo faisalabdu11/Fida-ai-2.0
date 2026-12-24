@@ -6,7 +6,92 @@ enum class VoiceState { IDLE, LISTENING, THINKING, SPEAKING }
 
 enum class AppScreen { DASHBOARD, MAP, SETTINGS, DIAGNOSTICS }
 
+enum class MapLayerType { NORMAL, SATELLITE, TERRAIN }
+
+enum class CompanionMode(val key: String) {
+    AVATAR("avatar"),
+    DEVIL("devil");
+
+    companion object {
+        fun fromKey(key: String?): CompanionMode =
+            entries.firstOrNull { it.key == key } ?: AVATAR
+    }
+}
+
+data class ChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val timeText: String
+)
+
+enum class DashboardWidgetId(val key: String) {
+    AVATAR("avatar"),
+    METRICS("metrics"),
+    SPEEDOMETER("speedometer"),
+    MAP("map");
+
+    companion object {
+        val DEFAULT_ORDER = listOf(AVATAR, METRICS, SPEEDOMETER, MAP)
+        fun parseOrder(raw: String?): List<DashboardWidgetId> {
+            val parsed = raw.orEmpty()
+                .split(",")
+                .mapNotNull { token -> entries.firstOrNull { it.key == token.trim() } }
+                .distinct()
+            return parsed + DEFAULT_ORDER.filterNot { it in parsed }
+        }
+    }
+}
+
+enum class MetricTileId(val key: String) {
+    TRIP("trip"),
+    DRIVE_TIME("drive_time"),
+    RANGE("range"),
+    ODO("odo");
+
+    companion object {
+        val DEFAULT_ORDER = listOf(TRIP, DRIVE_TIME, RANGE, ODO)
+        fun parseOrder(raw: String?): List<MetricTileId> {
+            val parsed = raw.orEmpty()
+                .split(",")
+                .mapNotNull { token -> entries.firstOrNull { it.key == token.trim() } }
+                .distinct()
+            return parsed + DEFAULT_ORDER.filterNot { it in parsed }
+        }
+    }
+}
+
 data class GeoPoint(val lat: Double, val lon: Double, val speedKmh: Float = 0f, val timeMs: Long = 0L)
+
+data class NavStep(
+    val instruction: String,
+    val distanceText: String,
+    val durationText: String,
+    val endLat: Double,
+    val endLon: Double
+)
+
+data class NavRoute(
+    val polyline: List<GeoPoint>,
+    val distanceMeters: Int,
+    val distanceText: String,
+    val durationSeconds: Int,
+    val durationText: String,
+    val etaText: String,
+    val summary: String,
+    val steps: List<NavStep>
+)
+
+data class NearbyPlace(
+    val id: String,
+    val name: String,
+    val address: String,
+    val lat: Double,
+    val lon: Double,
+    val category: String,
+    val rating: Double = 0.0,
+    val distanceMeters: Int = 0
+)
 
 enum class AppThemeId(val key: String) {
     NEON("neon"),
@@ -84,7 +169,14 @@ data class AppConfig(
     val themeId: AppThemeId = AppThemeId.RGB,
     val customR: Int = 255,
     val customG: Int = 120,
-    val customB: Int = 0
+    val customB: Int = 0,
+    val speechRate: Float = 1.0f,
+    val ttsVoiceName: String = "",
+    val nightMode: Boolean = true,
+    val dashboardOrder: List<DashboardWidgetId> = DashboardWidgetId.DEFAULT_ORDER,
+    val metricOrder: List<MetricTileId> = MetricTileId.DEFAULT_ORDER,
+    val useAiOrb: Boolean = false,
+    val companionMode: CompanionMode = CompanionMode.AVATAR
 )
 
 data class AiKeyEntry(
@@ -135,9 +227,11 @@ data class PermStatus(
     val coarseLocation: Boolean = false,
     val backgroundLocation: Boolean = false,
     val microphone: Boolean = false,
+    val contacts: Boolean = false,
     val gpsEnabled: Boolean = false,
     val ignoringBatteryOpt: Boolean = false,
     val serviceRunning: Boolean = false,
+    val isDefaultHome: Boolean = false,
     val sdkInt: Int = 0,
     val loaded: Boolean = false
 )
@@ -154,6 +248,7 @@ data class DashboardUiState(
     val tripKm: Double = 0.0,
     val odoKm: Double = 0.0,
     val avgSpeedKmh: Double = 0.0,
+    val tripMovingMs: Long = 0L,
     val rangeKm: Double = 0.0,
     val gpsState: Int = 0,
     val accuracyMeters: Float = -1f,
@@ -188,5 +283,29 @@ data class DashboardUiState(
     val tripResetFeedbackText: String? = null,
     val rmsNormalized: Float = 0f,
     val rawTripDebug: String = "",
-    val appErrors: List<String> = emptyList()
+    val appErrors: List<String> = emptyList(),
+    // Voice controls
+    val isSpeechPaused: Boolean = false,
+    val availableVoices: List<String> = emptyList(),
+    val voiceStatusError: String = "",
+    // Real Google Maps navigation state
+    val hasMapsApiKey: Boolean = false,
+    val mapsAuthFailed: Boolean = false,
+    val mapLayerType: MapLayerType = MapLayerType.NORMAL,
+    val navRoutes: List<NavRoute> = emptyList(),
+    val activeRouteIndex: Int = 0,
+    val navLoading: Boolean = false,
+    val navStatus: String = "",
+    val nearbyPlaces: List<NearbyPlace> = emptyList(),
+    val activePlaceCategory: String = "",
+    val distanceRemainingMeters: Int = 0,
+    val remainingEtaText: String = "",
+    val nextInstruction: String = "",
+    val nextTurnDistanceText: String = "",
+    val isArrangingLayout: Boolean = false,
+    val showChatOverlay: Boolean = false,
+    val chatMessages: List<ChatMessage> = emptyList(),
+    // Bluetooth audio connection state (drives automatic speedometer music bar visibility)
+    val isBluetoothAudioConnected: Boolean = false,
+    val bluetoothDeviceName: String = ""
 )

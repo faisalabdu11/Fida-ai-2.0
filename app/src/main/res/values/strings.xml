@@ -26,8 +26,22 @@
     <string name="cd_send">Send message</string>
     <string name="cd_trip_distance">Trip distance</string>
     <string name="cd_average_speed">Average speed</string>
+    <string name="cd_drive_time">Drive time</string>
     <string name="cd_current_range">Current fuel range</string>
     <string name="cd_odometer">Odometer</string>
     <string name="cd_close">Close</string>
     <string name="cd_remove_key">Remove AI key</string>
+    <string name="cd_arrange_layout">Rearrange dashboard</string>
+    <string name="cd_call_dialer">Open phone dialer</string>
+    <string name="cd_night_mode">Toggle day or night mode</string>
+    <string name="cd_open_chat">Open live AI chat</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_clear_chat">Clear chat</string>
+    <string name="cd_copy_message">Copy message</string>
+    <string name="cd_share_message">Share message</string>
+    <string name="cd_regenerate">Regenerate reply</string>
+    <string name="cd_speak_message">Read aloud</string>
+    <string name="cd_stop_generating">Stop generating</string>
+    <string name="cd_open_music">Open music app</string>
+    <string name="cd_devil_core">Devil animated AI core</string>
 </resources>

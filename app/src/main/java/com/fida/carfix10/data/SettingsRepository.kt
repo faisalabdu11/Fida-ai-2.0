@@ -39,7 +39,14 @@ class SettingsRepository(context: Context) {
                 themeId = AppThemeId.fromKey(o.optString("theme", "rgb")),
                 customR = o.optInt("cr", 255).coerceIn(0, 255),
                 customG = o.optInt("cg", 120).coerceIn(0, 255),
-                customB = o.optInt("cb", 0).coerceIn(0, 255)
+                customB = o.optInt("cb", 0).coerceIn(0, 255),
+                speechRate = o.optDouble("srate", 1.0).toFloat().coerceIn(0.65f, 1.6f),
+                ttsVoiceName = o.optString("tvoice", ""),
+                nightMode = o.optBoolean("night", true),
+                dashboardOrder = DashboardWidgetId.parseOrder(o.optString("dashOrder", "")),
+                metricOrder = MetricTileId.parseOrder(o.optString("metricOrder", "")),
+                useAiOrb = o.optBoolean("useOrb", false),
+                companionMode = CompanionMode.fromKey(o.optString("companionMode", "avatar"))
             )
         }.getOrDefault(AppConfig())
     }
@@ -64,6 +71,13 @@ class SettingsRepository(context: Context) {
             put("cr", updated.customR)
             put("cg", updated.customG)
             put("cb", updated.customB)
+            put("srate", updated.speechRate.toDouble())
+            put("tvoice", updated.ttsVoiceName)
+            put("night", updated.nightMode)
+            put("dashOrder", updated.dashboardOrder.joinToString(",") { it.key })
+            put("metricOrder", updated.metricOrder.joinToString(",") { it.key })
+            put("useOrb", updated.useAiOrb)
+            put("companionMode", updated.companionMode.key)
             put("v", 2)
         }
         prefs.edit().putString(KEY_CFG, o.toString()).apply()

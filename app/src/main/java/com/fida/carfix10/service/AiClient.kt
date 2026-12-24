@@ -68,7 +68,7 @@ class AiClient(private val settingsRepo: SettingsRepository) {
     fun hasKeys(): Boolean = settingsRepo.keys.value.isNotEmpty()
 
     fun clearHistory() {
-        history.clear()
+        synchronized(history) { history.clear() }
     }
 
     fun abortCurrent() {
@@ -167,11 +167,12 @@ class AiClient(private val settingsRepo: SettingsRepository) {
         systemPrompt: String,
         online: Boolean,
         maxTokens: Int = 200,
-        onDelta: (String) -> Unit
+        onDelta: suspend (String) -> Unit
     ): String = withContext(Dispatchers.IO) {
         val allKeys = settingsRepo.keys.value
         if (allKeys.isEmpty()) throw AiException("nokey", "No AI key configured")
-        if (!online) throw AiException("offline", "Offline")
+        // Do not hard-block solely on ConnectivityManager (car head units tethered to phone hotspots
+        // often report null activeNetwork even when internet requests succeed).
 
         val now = System.currentTimeMillis()
         val available = allKeys.filter { it.blockedUntilMs <= now }.ifEmpty { allKeys }
@@ -190,10 +191,33 @@ class AiClient(private val settingsRepo: SettingsRepository) {
                     updateKey(key)
                 }
                 val req = buildRequest(key, userText, stream = true, maxTokens = maxTokens, sys = systemPrompt)
-                streamSse(req, key.provider) { delta ->
-                    if (firstTokenMs == 0L) firstTokenMs = System.currentTimeMillis() - t0
-                    collected.append(delta)
-                    onDelta(delta)
+                try {
+                    streamSse(req, key.provider) { delta ->
+                        if (firstTokenMs == 0L) firstTokenMs = System.currentTimeMillis() - t0
+                        collected.append(delta)
+                        onDelta(delta)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (streamErr: Exception) {
+                    // Fallback to non-streaming JSON for car Wi-Fi/hotspot proxies that buffer or break SSE
+                    if (collected.isEmpty()) {
+                        val nonStreamReq = buildRequest(key, userText, stream = false, maxTokens = maxTokens, sys = systemPrompt)
+                        val (status, body) = httpRequest(nonStreamReq.url, "POST", nonStreamReq.headers, nonStreamReq.body, 35000)
+                        if (status !in 200..299) {
+                            throw AiException("http", "($status) ${parseErrorMsg(body)}", status)
+                        }
+                        val fullText = runCatching { extractDelta(key.provider, JSONObject(body)) }.getOrDefault("")
+                        if (fullText.isNotBlank()) {
+                            firstTokenMs = System.currentTimeMillis() - t0
+                            collected.append(fullText)
+                            onDelta(fullText)
+                        } else {
+                            throw streamErr
+                        }
+                    } else {
+                        throw streamErr
+                    }
                 }
                 val reply = collected.toString()
                 if (reply.isBlank()) throw AiException("empty", "Empty reply")
@@ -227,7 +251,11 @@ class AiClient(private val settingsRepo: SettingsRepository) {
                 )
             }
         }
-        throw lastError ?: AiException("fail", "AI request failed")
+        val err = lastError
+        if (err is java.net.UnknownHostException || err is java.net.ConnectException) {
+            throw AiException("offline", err.message ?: "Offline")
+        }
+        throw err ?: AiException("fail", "AI request failed")
     }
 
     private fun updateKey(updated: AiKeyEntry) {
@@ -338,10 +366,10 @@ class AiClient(private val settingsRepo: SettingsRepository) {
         }
     }
 
-    private fun streamSse(spec: RequestSpec, provider: String, onDelta: (String) -> Unit) {
+    private suspend fun streamSse(spec: RequestSpec, provider: String, onDelta: suspend (String) -> Unit) {
         val conn = (URL(spec.url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000
-            readTimeout = 20000
+            connectTimeout = 15000
+            readTimeout = 35000
             requestMethod = "POST"
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) FidaCar")
             setRequestProperty("Accept-Encoding", "identity")

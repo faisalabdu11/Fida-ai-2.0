@@ -52,6 +52,8 @@ fun DiagnosticsSheet(
     onRequestBackgroundLocation: () -> Unit,
     onIgnoreBatteryOpt: () -> Unit,
     onRequestMic: () -> Unit,
+    onRequestContacts: () -> Unit = {},
+    onSetHomeTheme: () -> Unit = {},
     onOpenAppSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -109,6 +111,20 @@ fun DiagnosticsSheet(
             required = false,
             ok = perms.microphone,
             onFix = { tapWithFallback("mic", onRequestMic) }
+        ),
+        CheckItem(
+            id = "contacts",
+            label = str.diagContacts,
+            required = false,
+            ok = perms.contacts,
+            onFix = { tapWithFallback("contacts", onRequestContacts) }
+        ),
+        CheckItem(
+            id = "homeTheme",
+            label = str.diagHomeTheme,
+            required = false,
+            ok = perms.isDefaultHome,
+            onFix = onSetHomeTheme
         )
     )
 
