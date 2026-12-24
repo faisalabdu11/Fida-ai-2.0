@@ -1,5 +1,6 @@
 package com.fida.carfix10.service
 
+import android.util.Base64
 import com.fida.carfix10.data.AiKeyEntry
 import com.fida.carfix10.data.AppLanguage
 import com.fida.carfix10.data.AppStrings
@@ -11,6 +12,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.DataOutputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -21,6 +23,8 @@ import kotlin.math.pow
 /**
  * BYO-key streaming LLM client (SSE) supporting Anthropic, Gemini, and OpenAI-compatible endpoints.
  * Provider is auto-detected from key prefix or "KEY https://base-url".
+ * Also provides direct WAV audio transcription (Gemini inline_data / Groq & OpenAI Whisper)
+ * for car head units missing Google SpeechRecognizer.
  * Keys stay strictly on-device in SettingsRepository.
  */
 class AiClient(private val settingsRepo: SettingsRepository) {
@@ -66,6 +70,142 @@ class AiClient(private val settingsRepo: SettingsRepository) {
     private var activeConnection: HttpURLConnection? = null
 
     fun hasKeys(): Boolean = settingsRepo.keys.value.isNotEmpty()
+
+    fun canTranscribeAudio(): Boolean = settingsRepo.keys.value.any { k ->
+        k.provider == "gemini" ||
+            k.baseUrl.contains("groq.com", ignoreCase = true) ||
+            k.baseUrl.contains("openai.com", ignoreCase = true)
+    }
+
+    suspend fun transcribeAudio(wavBytes: ByteArray, languageTag: String): String = withContext(Dispatchers.IO) {
+        val langCode = languageTag.substringBefore('-').lowercase(Locale.ROOT).let {
+            if (it == "ur" || it == "ar" || it == "en") it else "en"
+        }
+        val candidates = settingsRepo.keys.value.filter { k ->
+            k.provider == "gemini" ||
+                k.baseUrl.contains("groq.com", ignoreCase = true) ||
+                k.baseUrl.contains("openai.com", ignoreCase = true)
+        }
+        if (candidates.isEmpty()) {
+            throw AiException("nostt", "No Gemini, Groq, or OpenAI key for voice transcription")
+        }
+        var lastErr: Exception? = null
+        for (key in candidates) {
+            try {
+                val text = if (key.provider == "gemini") {
+                    transcribeWithGemini(key, wavBytes, langCode)
+                } else {
+                    transcribeWithWhisper(key, wavBytes, langCode)
+                }
+                val clean = text.trim()
+                if (clean.isNotEmpty()) return@withContext clean
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        throw lastErr ?: AiException("stt_fail", "Audio transcription failed")
+    }
+
+    private fun transcribeWithGemini(key: AiKeyEntry, wavBytes: ByteArray, langCode: String): String {
+        val langName = when (langCode) {
+            "ur" -> "Urdu"
+            "ar" -> "Arabic"
+            else -> "English"
+        }
+        val model = key.model.takeIf { it.contains("flash", ignoreCase = true) } ?: "gemini-2.0-flash"
+        val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        val body = JSONObject().put(
+            "contents",
+            JSONArray().put(
+                JSONObject().put(
+                    "parts",
+                    JSONArray()
+                        .put(
+                            JSONObject().put(
+                                "text",
+                                "Transcribe the spoken words accurately (likely $langName, Urdu, Arabic, or English). " +
+                                    "Output ONLY the transcribed text, no quotes, no commentary. " +
+                                    "If there is only silence or noise, output nothing."
+                            )
+                        )
+                        .put(
+                            JSONObject().put(
+                                "inline_data",
+                                JSONObject()
+                                    .put("mime_type", "audio/wav")
+                                    .put("data", b64)
+                            )
+                        )
+                )
+            )
+        ).put(
+            "generationConfig",
+            JSONObject().put("temperature", 0.0).put("maxOutputTokens", 200)
+        ).toString()
+
+        val (status, resp) = httpRequest(
+            url = "${key.baseUrl}/v1beta/models/$model:generateContent",
+            method = "POST",
+            headers = mapOf(
+                "x-goog-api-key" to key.apiKey,
+                "Content-Type" to "application/json"
+            ),
+            body = body,
+            timeoutMs = 25000
+        )
+        if (status !in 200..299) {
+            throw AiException("http", "($status) ${parseErrorMsg(resp)}", status)
+        }
+        return extractDelta("gemini", JSONObject(resp))
+    }
+
+    private fun transcribeWithWhisper(key: AiKeyEntry, wavBytes: ByteArray, langCode: String): String {
+        val boundary = "----FidaAudio${System.currentTimeMillis()}"
+        val model = if (key.baseUrl.contains("groq.com", ignoreCase = true)) {
+            "whisper-large-v3-turbo"
+        } else {
+            "whisper-1"
+        }
+        val url = "${key.baseUrl.trimEnd('/')}/audio/transcriptions"
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 25000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer ${key.apiKey}")
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+            DataOutputStream(conn.outputStream).use { out ->
+                fun writeField(name: String, value: String) {
+                    out.writeBytes("--$boundary\r\n")
+                    out.writeBytes("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                    out.write(value.toByteArray(Charsets.UTF_8))
+                    out.writeBytes("\r\n")
+                }
+                writeField("model", model)
+                writeField("language", langCode)
+                out.writeBytes("--$boundary\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n")
+                out.writeBytes("Content-Type: audio/wav\r\n\r\n")
+                out.write(wavBytes)
+                out.writeBytes("\r\n--$boundary--\r\n")
+                out.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code >= 400) conn.errorStream else conn.inputStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw AiException("http", "($code) ${parseErrorMsg(text)}", code)
+            }
+            JSONObject(text).optString("text")
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
     fun clearHistory() {
         synchronized(history) { history.clear() }

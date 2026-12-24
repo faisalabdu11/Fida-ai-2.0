@@ -171,7 +171,13 @@ data class UiStrings(
     val homeThemeActive: String,
     val setHomeThemeBtn: String,
     val alwaysOnNote: String,
-    val diagHomeTheme: String
+    val diagHomeTheme: String,
+    val sectionPanelSizes: String,
+    val panelSizeAvatar: String,
+    val panelSizeMetrics: String,
+    val panelSizeSpeedo: String,
+    val panelSizeMap: String,
+    val panelSizeReset: String
 )
 
 object AppStrings {
@@ -361,7 +367,13 @@ object AppStrings {
         homeThemeActive = "✅ Active as Home Theme",
         setHomeThemeBtn = "Set as Home Theme",
         alwaysOnNote = "Set Fida Car as your Home app so it behaves like an always-on car theme. Trip and ODO km continue counting automatically in the background and after reboot.",
-        diagHomeTheme = "Home Theme / Always-On Launcher"
+        diagHomeTheme = "Home Theme / Always-On Launcher",
+        sectionPanelSizes = "Dashboard Bar Sizes",
+        panelSizeAvatar = "Avatar Panel",
+        panelSizeMetrics = "Trip / ODO Panel",
+        panelSizeSpeedo = "Speedometer Panel",
+        panelSizeMap = "Map Panel",
+        panelSizeReset = "Reset Sizes"
     )
 
     private val ur = UiStrings(
@@ -532,7 +544,13 @@ object AppStrings {
         homeThemeActive = "✅ ہوم تھیم کے طور پر فعال",
         setHomeThemeBtn = "ہوم تھیم سیٹ کریں",
         alwaysOnNote = "فدا کار کو ہوم ایپ سیٹ کریں تاکہ یہ تھیم کی طرح ہمیشہ چلے۔ ٹرپ اور اوڈو کلومیٹر بیک گراؤنڈ اور ری بوٹ کے بعد بھی خودکار شمار ہوتے رہتے ہیں۔",
-        diagHomeTheme = "ہوم تھیم / ہمیشہ آن لانچر"
+        diagHomeTheme = "ہوم تھیم / ہمیشہ آن لانچر",
+        sectionPanelSizes = "ہر بار کا سائز (چھوٹا / بڑا)",
+        panelSizeAvatar = "اوَتار بار",
+        panelSizeMetrics = "ٹرپ / اوڈو بار",
+        panelSizeSpeedo = "اسپیڈومیٹر بار",
+        panelSizeMap = "نقشہ بار",
+        panelSizeReset = "سائز ری سیٹ کریں"
     )
 
     private val ar = UiStrings(
@@ -703,6 +721,12 @@ object AppStrings {
         homeThemeActive = "✅ مفعل كمظهر رئيسي",
         setHomeThemeBtn = "تعيين كمظهر رئيسي",
         alwaysOnNote = "اضبط Fida Car كتطبيق الشاشة الرئيسية ليعمل دائماً كمظهر للسيارة. يستمر حساب كم الرحلة والعداد تلقائياً في الخلفية وبعد إعادة التشغيل.",
-        diagHomeTheme = "المظهر الرئيسي الدائم"
+        diagHomeTheme = "المظهر الرئيسي الدائم",
+        sectionPanelSizes = "أحجام أشرطة لوحة القيادة",
+        panelSizeAvatar = "لوحة الأفاتار",
+        panelSizeMetrics = "لوحة الرحلة والعداد",
+        panelSizeSpeedo = "لوحة عداد السرعة",
+        panelSizeMap = "لوحة الخريطة",
+        panelSizeReset = "إعادة ضبط الأحجام"
     )
 }

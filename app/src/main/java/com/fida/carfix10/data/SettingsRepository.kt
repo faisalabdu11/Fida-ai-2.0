@@ -46,7 +46,11 @@ class SettingsRepository(context: Context) {
                 dashboardOrder = DashboardWidgetId.parseOrder(o.optString("dashOrder", "")),
                 metricOrder = MetricTileId.parseOrder(o.optString("metricOrder", "")),
                 useAiOrb = o.optBoolean("useOrb", false),
-                companionMode = CompanionMode.fromKey(o.optString("companionMode", "avatar"))
+                companionMode = CompanionMode.fromKey(o.optString("companionMode", "avatar")),
+                avatarSizeWeight = o.optDouble("wAvatar", 1.75).toFloat().coerceIn(0.55f, 2.20f),
+                metricsSizeWeight = o.optDouble("wMetrics", 0.90).toFloat().coerceIn(0.55f, 2.20f),
+                speedoSizeWeight = o.optDouble("wSpeedo", 1.42).toFloat().coerceIn(0.55f, 2.20f),
+                mapSizeWeight = o.optDouble("wMap", 0.93).toFloat().coerceIn(0.55f, 2.20f)
             )
         }.getOrDefault(AppConfig())
     }
@@ -78,6 +82,10 @@ class SettingsRepository(context: Context) {
             put("metricOrder", updated.metricOrder.joinToString(",") { it.key })
             put("useOrb", updated.useAiOrb)
             put("companionMode", updated.companionMode.key)
+            put("wAvatar", updated.avatarSizeWeight.toDouble())
+            put("wMetrics", updated.metricsSizeWeight.toDouble())
+            put("wSpeedo", updated.speedoSizeWeight.toDouble())
+            put("wMap", updated.mapSizeWeight.toDouble())
             put("v", 2)
         }
         prefs.edit().putString(KEY_CFG, o.toString()).apply()

@@ -176,7 +176,11 @@ data class AppConfig(
     val dashboardOrder: List<DashboardWidgetId> = DashboardWidgetId.DEFAULT_ORDER,
     val metricOrder: List<MetricTileId> = MetricTileId.DEFAULT_ORDER,
     val useAiOrb: Boolean = false,
-    val companionMode: CompanionMode = CompanionMode.AVATAR
+    val companionMode: CompanionMode = CompanionMode.AVATAR,
+    val avatarSizeWeight: Float = 1.75f,
+    val metricsSizeWeight: Float = 0.90f,
+    val speedoSizeWeight: Float = 1.42f,
+    val mapSizeWeight: Float = 0.93f
 )
 
 data class AiKeyEntry(
@@ -288,8 +292,8 @@ data class DashboardUiState(
     val isSpeechPaused: Boolean = false,
     val availableVoices: List<String> = emptyList(),
     val voiceStatusError: String = "",
-    // Real Google Maps navigation state
-    val hasMapsApiKey: Boolean = false,
+    // OpenStreetMap navigation state (no API key required)
+    val hasMapsApiKey: Boolean = true,
     val mapsAuthFailed: Boolean = false,
     val mapLayerType: MapLayerType = MapLayerType.NORMAL,
     val navRoutes: List<NavRoute> = emptyList(),

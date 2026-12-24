@@ -28,7 +28,8 @@ import com.fida.carfix10.service.AiClient
 import com.fida.carfix10.service.BluetoothAudioMonitor
 import com.fida.carfix10.service.CommandRouter
 import com.fida.carfix10.service.DeviceActions
-import com.fida.carfix10.service.GoogleMapsRepository
+import com.fida.carfix10.service.DirectVoiceRecorder
+import com.fida.carfix10.service.OpenStreetMapRepository
 import com.fida.carfix10.service.SpeechHelper
 import com.fida.carfix10.service.SpeedLimitRepository
 import com.fida.carfix10.service.TripService
@@ -67,7 +68,7 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
             aiKeys = settingsRepo.keys.value,
             currentTimeText = formatClock(),
             online = isNetworkAvailable(),
-            hasMapsApiKey = GoogleMapsRepository.hasValidApiKey()
+            hasMapsApiKey = true
         )
     )
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -96,6 +97,8 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
     private var handsFreeFails = 0
     private var recWaitUntilMs = 0L
     private var manualMicTap = false
+    private var preferDirectMic = false
+    private var sttJob: Job? = null
 
     // Warning hysteresis & snooze
     private var warnLevelInternal = 0
@@ -149,30 +152,79 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
             recWaitUntilMs = System.currentTimeMillis() + if (handsFreeFails > 2) 3000L else 600L
             if (!errMsg.isNullOrBlank()) {
                 val str = AppStrings.get(settingsRepo.config.value.lang)
-                // If headless SpeechRecognizer is unavailable on a car screen, trigger system dialog fallback on manual taps
-                if (errMsg == "VOICE_UNAVAILABLE" && (manualMicTap || !_uiState.value.config.handsFree)) {
+                val wasManual = manualMicTap
+                val shouldEscalate = errMsg == "VOICE_UNAVAILABLE" ||
+                    (wasManual && (errMsg == "VOICE_BUSY" || errMsg == "VOICE_NETWORK"))
+
+                if (shouldEscalate && aiClient.canTranscribeAudio()) {
+                    if (errMsg == "VOICE_UNAVAILABLE") preferDirectMic = true
+                    manualMicTap = false
+                    startDirectMicCapture()
+                } else if (errMsg == "VOICE_UNAVAILABLE" && (wasManual || !_uiState.value.config.handsFree)) {
+                    // If headless SpeechRecognizer is unavailable and no AI STT key exists, try system dialog fallback
                     manualMicTap = false
                     _voiceFallbackEvents.tryEmit(settingsRepo.config.value.lang.localeTag)
-                }
-                val localized = when (errMsg) {
-                    "MIC_PERMISSION_NEEDED" -> str.micPermissionNeeded
-                    "VOICE_UNAVAILABLE" -> str.voiceUnavailable
-                    "VOICE_NETWORK" -> str.voiceNetworkError
-                    "VOICE_BUSY" -> str.voiceBusyError
-                    "VOICE_NO_MATCH" -> str.voiceNoMatch
-                    "VOICE_AUDIO" -> str.voiceAudioError
-                    else -> errMsg
-                }
-                _uiState.update {
-                    it.copy(
-                        voiceStatusError = localized,
-                        appErrors = (it.appErrors + localized).takeLast(6)
-                    )
-                }
-                if (errMsg != "VOICE_NO_MATCH" && errMsg != "VOICE_UNAVAILABLE") {
-                    showReply(localized)
+                } else {
+                    manualMicTap = false
+                    val localized = when (errMsg) {
+                        "MIC_PERMISSION_NEEDED" -> str.micPermissionNeeded
+                        "VOICE_UNAVAILABLE" -> str.voiceUnavailable
+                        "VOICE_NETWORK" -> str.voiceNetworkError
+                        "VOICE_BUSY" -> str.voiceBusyError
+                        "VOICE_NO_MATCH" -> str.voiceNoMatch
+                        "VOICE_AUDIO" -> str.voiceAudioError
+                        else -> errMsg
+                    }
+                    _uiState.update {
+                        it.copy(
+                            voiceStatusError = localized,
+                            appErrors = (it.appErrors + localized).takeLast(6)
+                        )
+                    }
+                    if (errMsg != "VOICE_NO_MATCH" && errMsg != "VOICE_UNAVAILABLE") {
+                        showReply(localized)
+                    }
                 }
             }
+        }
+    )
+
+    private val directRecorder = DirectVoiceRecorder(
+        context = ctx,
+        onListeningChanged = { listening ->
+            if (listening) {
+                setVoiceState(VoiceState.LISTENING)
+                _uiState.update { it.copy(partialInputText = listeningLabel(settingsRepo.config.value.lang)) }
+            } else if (_uiState.value.voiceState == VoiceState.LISTENING && sttJob == null) {
+                _uiState.update { it.copy(partialInputText = "") }
+                setVoiceState(VoiceState.IDLE)
+            }
+        },
+        onRmsNormalized = { rms ->
+            _uiState.update { it.copy(rmsNormalized = rms) }
+        },
+        onAudioCaptured = { wavBytes ->
+            transcribeDirectAudio(wavBytes)
+        },
+        onError = { errCode ->
+            val str = AppStrings.get(settingsRepo.config.value.lang)
+            val localized = when (errCode) {
+                "MIC_PERMISSION_NEEDED" -> str.micPermissionNeeded
+                "VOICE_NO_MATCH" -> str.voiceNoMatch
+                "VOICE_AUDIO" -> str.voiceAudioError
+                else -> errCode
+            }
+            _uiState.update {
+                it.copy(
+                    partialInputText = "",
+                    voiceStatusError = localized,
+                    appErrors = (it.appErrors + localized).takeLast(6)
+                )
+            }
+            if (errCode != "VOICE_NO_MATCH") {
+                showReply(localized)
+            }
+            scheduleHandsFree(1800L)
         }
     )
 
@@ -200,7 +252,6 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
         TripState.load(ctx)
         TripState.setCalibration(settingsRepo.config.value.calibrationPct)
         TripState.setLanguage(settingsRepo.config.value.lang.code)
-        GoogleMapsRepository.configureAppIdentity(ctx)
         ttsHelper.warmUp()
         ensureTripService()
         registerNetworkCallback()
@@ -281,6 +332,7 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppPaused() {
         speechHelper.stopListening()
+        directRecorder.cancel()
     }
 
     fun refreshPermissions() {
@@ -301,6 +353,7 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
         return buildString {
             append("GPS state: ${s.gpsState} (3=ok 2=weak 1=searching 0=off)  speed: ${s.speedKmh.roundToInt()}  net: ${if (s.online) "on" else "off"}\n")
             append("Android SDK: ${perms.sdkInt}   TripService: ${if (perms.serviceRunning) "running" else "stopped"}\n")
+            append("Voice: native=${speechHelper.isAvailable()} dialog=${speechHelper.hasDialogRecognizer()} directAI=${aiClient.canTranscribeAudio()} svc=${speechHelper.installedServicePackages()}\n")
             append("trip: ${TripState.debugJson()}\n")
             append("TTS: ${if (ttsHelper.status().ready) ttsHelper.status().engine.ifBlank { "ready" } else "fallback"}\n")
             append("Errors: $errs")
@@ -385,7 +438,7 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
         val route = st.navRoutes.getOrNull(st.activeRouteIndex) ?: return
         if (lat == 0.0 && lon == 0.0) return
 
-        val remMeters = GoogleMapsRepository.remainingDistanceAlongRouteMeters(lat, lon, route.polyline)
+        val remMeters = OpenStreetMapRepository.remainingDistanceAlongRouteMeters(lat, lon, route.polyline)
         val estSec = if (speedKmh > 8.0) {
             (remMeters / (speedKmh / 3.6)).toInt()
         } else if (route.distanceMeters > 0) {
@@ -394,7 +447,7 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
         val etaStr = SimpleDateFormat("h:mm a", Locale.US).format(Date(System.currentTimeMillis() + estSec * 1000L))
 
         val nextStep = route.steps.firstOrNull { step ->
-            GoogleMapsRepository.haversineMeters(lat, lon, step.endLat, step.endLon) > 45.0
+            OpenStreetMapRepository.haversineMeters(lat, lon, step.endLat, step.endLon) > 45.0
         } ?: route.steps.lastOrNull()
 
         _uiState.update {
@@ -407,9 +460,9 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Off-route detection & automatic recalculation
-        val offDist = GoogleMapsRepository.distanceToRouteMeters(lat, lon, route.polyline)
+        val offDist = OpenStreetMapRepository.distanceToRouteMeters(lat, lon, route.polyline)
         val now = System.currentTimeMillis()
-        if (offDist > 75.0 && speedKmh > 5.0 && st.mapDestination.isNotBlank() && st.hasMapsApiKey && st.online) {
+        if (offDist > 75.0 && speedKmh > 5.0 && st.mapDestination.isNotBlank() && st.online) {
             if (offRouteSinceMs == 0L) offRouteSinceMs = now
             else if (now - offRouteSinceMs > 6000L && now - lastRecalcMs > 25_000L) {
                 lastRecalcMs = now
@@ -649,7 +702,8 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 screen = AppScreen.MAP,
                 showChatOverlay = false,
-                hasMapsApiKey = GoogleMapsRepository.hasValidApiKey(),
+                hasMapsApiKey = true,
+                mapsAuthFailed = false,
                 mapDestination = destination?.trim().orEmpty().ifEmpty { it.mapDestination }
             )
         }
@@ -664,24 +718,13 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
         if (trimmed.isEmpty()) return
         val st = _uiState.value
         val str = AppStrings.get(st.config.lang)
-        if (!GoogleMapsRepository.hasValidApiKey()) {
-            _uiState.update {
-                it.copy(
-                    screen = AppScreen.MAP,
-                    mapDestination = trimmed,
-                    hasMapsApiKey = false,
-                    navStatus = str.mapKeyMissingTitle
-                )
-            }
-            return
-        }
         if (st.lat == 0.0 && st.lon == 0.0) {
             _uiState.update { it.copy(screen = AppScreen.MAP, mapDestination = trimmed, navStatus = str.mapNeedGps) }
             return
         }
         _uiState.update { it.copy(screen = AppScreen.MAP, mapDestination = trimmed, navLoading = true, navStatus = "") }
         viewModelScope.launch {
-            val res = GoogleMapsRepository.fetchRoutes(st.lat, st.lon, trimmed, st.config.lang.code)
+            val res = OpenStreetMapRepository.fetchRoutes(st.lat, st.lon, trimmed, st.config.lang.code)
             res.onSuccess { routes ->
                 val first = routes.firstOrNull()
                 _uiState.update {
@@ -699,12 +742,11 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { err ->
                 val msg = err.message.orEmpty()
-                val authErr = GoogleMapsRepository.isAuthFailureMessage(msg)
                 _uiState.update {
                     it.copy(
                         navLoading = false,
-                        mapsAuthFailed = authErr,
-                        navStatus = if (authErr) str.mapAuthErrorTitle else "${str.mapNoRoute}: $msg"
+                        mapsAuthFailed = false,
+                        navStatus = if (msg.isBlank()) str.mapNoRoute else "${str.mapNoRoute}: $msg"
                     )
                 }
             }
@@ -714,27 +756,22 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
     fun searchNearby(type: String, label: String) {
         val st = _uiState.value
         val str = AppStrings.get(st.config.lang)
-        if (!GoogleMapsRepository.hasValidApiKey()) {
-            _uiState.update { it.copy(screen = AppScreen.MAP, hasMapsApiKey = false, navStatus = str.mapKeyMissingTitle) }
-            return
-        }
         if (st.lat == 0.0 && st.lon == 0.0) {
             _uiState.update { it.copy(screen = AppScreen.MAP, navStatus = str.mapNeedGps) }
             return
         }
         _uiState.update { it.copy(screen = AppScreen.MAP, activePlaceCategory = type, navLoading = true, navStatus = "") }
         viewModelScope.launch {
-            val res = GoogleMapsRepository.searchNearbyPlaces(st.lat, st.lon, type, keyword = label, languageCode = st.config.lang.code)
+            val res = OpenStreetMapRepository.searchNearbyPlaces(st.lat, st.lon, type, keyword = label)
             res.onSuccess { places ->
                 _uiState.update { it.copy(navLoading = false, mapsAuthFailed = false, nearbyPlaces = places) }
             }.onFailure { err ->
                 val msg = err.message.orEmpty()
-                val authErr = GoogleMapsRepository.isAuthFailureMessage(msg)
                 _uiState.update {
                     it.copy(
                         navLoading = false,
-                        mapsAuthFailed = authErr,
-                        navStatus = if (authErr) str.mapAuthErrorTitle else msg
+                        mapsAuthFailed = false,
+                        navStatus = msg
                     )
                 }
             }
@@ -1071,6 +1108,11 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleMic() {
         handsFreeFails = 0
+        if (directRecorder.isRecording()) {
+            // Stop direct recording and immediately transcribe captured speech
+            directRecorder.finishAndTranscribe()
+            return
+        }
         when (_uiState.value.voiceState) {
             VoiceState.LISTENING -> {
                 speechHelper.stopListening()
@@ -1097,14 +1139,105 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
         val wasSpeaking = isVoiceBusy()
         if (wasSpeaking) stopSpeech()
         _uiState.update { it.copy(voiceStatusError = "", isSpeechPaused = false) }
+        val langTag = settingsRepo.config.value.lang.localeTag
+        val launchListen = {
+            if (!speechHelper.isAvailable() || preferDirectMic) {
+                if (aiClient.canTranscribeAudio()) {
+                    startDirectMicCapture()
+                } else if (manualMicTap) {
+                    manualMicTap = false
+                    if (speechHelper.hasDialogRecognizer()) {
+                        _voiceFallbackEvents.tryEmit(langTag)
+                    } else {
+                        onSystemSpeechDialogUnavailable()
+                    }
+                } else {
+                    speechHelper.startListening(langTag)
+                }
+            } else {
+                speechHelper.startListening(langTag)
+            }
+        }
         if (wasSpeaking) {
             viewModelScope.launch {
                 delay(180L)
-                speechHelper.startListening(settingsRepo.config.value.lang.localeTag)
+                launchListen()
             }
         } else {
-            speechHelper.startListening(settingsRepo.config.value.lang.localeTag)
+            launchListen()
         }
+    }
+
+    private fun startDirectMicCapture() {
+        speechHelper.stopListening()
+        directRecorder.start()
+    }
+
+    private fun transcribeDirectAudio(wavBytes: ByteArray) {
+        sttJob?.cancel()
+        val lang = settingsRepo.config.value.lang
+        setVoiceState(VoiceState.THINKING)
+        _uiState.update { it.copy(partialInputText = transcribingLabel(lang)) }
+        sttJob = viewModelScope.launch {
+            try {
+                val transcript = aiClient.transcribeAudio(wavBytes, lang.localeTag).trim()
+                _uiState.update { it.copy(partialInputText = "") }
+                if (transcript.isNotEmpty()) {
+                    handsFreeFails = 0
+                    recWaitUntilMs = 0L
+                    handleUserInput(transcript)
+                } else {
+                    setVoiceState(VoiceState.IDLE)
+                    val noMatch = AppStrings.get(lang).voiceNoMatch
+                    _uiState.update { it.copy(voiceStatusError = noMatch) }
+                    scheduleHandsFree(1800L)
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(partialInputText = "") }
+                setVoiceState(VoiceState.IDLE)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(partialInputText = "") }
+                setVoiceState(VoiceState.IDLE)
+                val msg = e.message.orEmpty().ifBlank { AppStrings.get(lang).voiceNetworkError }
+                _uiState.update {
+                    it.copy(
+                        voiceStatusError = msg,
+                        appErrors = (it.appErrors + msg).takeLast(6)
+                    )
+                }
+                showReply(msg)
+                scheduleHandsFree(2800L)
+            } finally {
+                sttJob = null
+            }
+        }
+    }
+
+    fun onSystemSpeechDialogUnavailable() {
+        val msg = when (settingsRepo.config.value.lang) {
+            AppLanguage.URDU -> "اس کار اسکرین میں Google Voice Service موجود نہیں ہے۔ سیٹنگ میں Gemini یا Groq کی چابی شامل کریں تاکہ ڈائریکٹ مائیک کام کرے۔"
+            AppLanguage.ARABIC -> "خدمة التعرف الصوتي من Google غير مثبتة على هذه الشاشة. أضف مفتاح Gemini أو Groq في الإعدادات لتفعيل الميكروفون المباشر."
+            AppLanguage.ENGLISH -> "No voice recognition service is installed on this car screen. Add a Gemini or Groq key in Settings to enable Direct Mic."
+        }
+        _uiState.update {
+            it.copy(
+                voiceStatusError = msg,
+                appErrors = (it.appErrors + msg).takeLast(6)
+            )
+        }
+        showReply(msg)
+    }
+
+    private fun listeningLabel(lang: AppLanguage): String = when (lang) {
+        AppLanguage.URDU -> "سن رہی ہوں…"
+        AppLanguage.ARABIC -> "جارٍ الاستماع…"
+        AppLanguage.ENGLISH -> "Listening…"
+    }
+
+    private fun transcribingLabel(lang: AppLanguage): String = when (lang) {
+        AppLanguage.URDU -> "سمجھ رہی ہوں…"
+        AppLanguage.ARABIC -> "جارٍ التحويل…"
+        AppLanguage.ENGLISH -> "Transcribing…"
     }
 
     fun handleExternalSpeechResult(text: String) {
@@ -1153,9 +1286,12 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
         ttsStreamOpen = false
         aiJob?.cancel()
         aiJob = null
+        sttJob?.cancel()
+        sttJob = null
         aiClient.abortCurrent()
         speechHelper.stopListening()
-        _uiState.update { it.copy(isSpeechPaused = false) }
+        directRecorder.cancel()
+        _uiState.update { it.copy(isSpeechPaused = false, partialInputText = "") }
         setVoiceState(VoiceState.IDLE)
     }
 
@@ -1404,6 +1540,8 @@ class FidaViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
         bluetoothAudioMonitor.stop()
+        directRecorder.cancel()
+        sttJob?.cancel()
         speechHelper.destroy()
         ttsHelper.shutdown()
         aiClient.abortCurrent()

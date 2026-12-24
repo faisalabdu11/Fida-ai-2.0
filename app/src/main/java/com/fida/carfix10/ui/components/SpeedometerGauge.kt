@@ -1,8 +1,11 @@
 package com.fida.carfix10.ui.components
 
+import android.graphics.Matrix
+import android.graphics.SweepGradient
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -14,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
@@ -73,15 +78,16 @@ private const val START_ANGLE_DEG = 135f
 private const val SWEEP_ANGLE_DEG = 270f
 
 val RgbRingColors = listOf(
-    Color(0xFF00E676), // Green
-    Color(0xFF00E5FF), // Cyan
-    Color(0xFF3D5AFE), // Deep Blue
-    Color(0xFF7C4DFF), // Purple
-    Color(0xFFD500F9), // Magenta
-    Color(0xFFFF4081), // Pink
+    Color(0xFFFF1744), // Red
     Color(0xFFFF6D00), // Orange
     Color(0xFFFFEA00), // Yellow
-    Color(0xFFAEEA00)  // Lime
+    Color(0xFF00E676), // Green
+    Color(0xFF00E5FF), // Cyan
+    Color(0xFF2979FF), // Blue
+    Color(0xFF7C4DFF), // Indigo / Violet
+    Color(0xFFD500F9), // Magenta
+    Color(0xFFFF4081), // Pink
+    Color(0xFFFF1744)  // Wrap cleanly for seamless rainbow loop
 )
 
 @Composable
@@ -135,10 +141,23 @@ fun SpeedometerGauge(
         ),
         label = "alert_pulse"
     )
+    val rainbowTransition = rememberInfiniteTransition(label = "rainbow_spin")
+    val rainbowAngle by rainbowTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "rainbow_angle"
+    )
     val signScale = if (isRedAlert) 1f + 0.06f * alertPulse else 1f
     val glowFactor = if (isRedAlert) speedLight.glowStrength * alertPulse else speedLight.glowStrength
+    val rainbowColorsArgb = remember { RgbRingColors.map { it.toArgb() }.toIntArray() }
+    val rainbowPositions = remember { FloatArray(RgbRingColors.size) { i -> i.toFloat() / (RgbRingColors.size - 1) } }
+    val rainbowMatrix = remember { Matrix() }
 
-    val dialBg = if (nightMode) Color(0xE60B1224) else Color(0xF0182640)
+    val dialBg = if (nightMode) Color(0xE80A1020) else Color(0xF015223B)
     val tickMajorColor = if (nightMode) Color(0xDCE8F2FF) else Color(0xFFFFFFFF)
     val tickMinorColor = if (nightMode) Color(0x66A0BEFF) else Color(0x99CBD5E1)
 
@@ -165,19 +184,58 @@ fun SpeedometerGauge(
                 val arcR = 166f * unit
                 val arcStroke = 11f * unit
 
-                // Synchronized ambient LED glow halo behind gauge (progressive intensity with speed)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            activeColor.copy(alpha = (0.18f + glowFactor * 0.36f).coerceIn(0f, 0.72f)),
-                            Color.Transparent
+                // Progressively ignite rainbow colors strictly as the needle lifts up (> 0 km/h)
+                val fraction = (animatedSpeed / MAX_SPEED).coerceIn(0f, 1f)
+                val liftFactor = (animatedSpeed / 100f).coerceIn(0f, 1f)
+                val rainbowOn = (animatedSpeed / 12f).coerceIn(0f, 1f) // fades in smoothly from 0..12 km/h
+                val rainbowShader = SweepGradient(center.x, center.y, rainbowColorsArgb, rainbowPositions)
+                rainbowMatrix.setRotate(rainbowAngle, center.x, center.y)
+                rainbowShader.setLocalMatrix(rainbowMatrix)
+                val rainbowBrush = ShaderBrush(rainbowShader)
+
+                val softRainbowColorsArgb = rainbowColorsArgb.map { c ->
+                    val col = Color(c)
+                    col.copy(alpha = (0.04f + rainbowOn * 0.24f + liftFactor * 0.26f).coerceIn(0f, 0.56f)).toArgb()
+                }.toIntArray()
+                val haloShader = SweepGradient(center.x, center.y, softRainbowColorsArgb, rainbowPositions)
+                haloShader.setLocalMatrix(rainbowMatrix)
+                val haloBrush = ShaderBrush(haloShader)
+
+                // Ambient glowing halo behind gauge
+                if (isRedAlert) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                activeColor.copy(alpha = (0.24f + glowFactor * 0.38f).coerceIn(0f, 0.78f)),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = outerR * (1.12f + speedLight.redIntensity * 0.14f)
                         ),
+                        radius = outerR * (1.12f + speedLight.redIntensity * 0.14f),
+                        center = center
+                    )
+                } else if (rainbowOn > 0.02f) {
+                    drawCircle(
+                        brush = haloBrush,
+                        radius = outerR * (1.02f + liftFactor * 0.05f),
                         center = center,
-                        radius = outerR * (1.10f + speedLight.redIntensity * 0.14f)
-                    ),
-                    radius = outerR * (1.10f + speedLight.redIntensity * 0.14f),
-                    center = center
-                )
+                        style = Stroke(width = (10f + liftFactor * 12f) * unit)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.hsv((rainbowAngle + fraction * 280f) % 360f, 0.9f, 1f)
+                                    .copy(alpha = (rainbowOn * 0.10f + liftFactor * 0.16f)),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = outerR * (1.08f + liftFactor * 0.10f)
+                        ),
+                        radius = outerR * (1.08f + liftFactor * 0.10f),
+                        center = center
+                    )
+                }
 
                 // Gauge dial background disc
                 drawCircle(
@@ -186,99 +244,156 @@ fun SpeedometerGauge(
                     center = center
                 )
 
-                // Static synchronized outer LED bezel ring (no spinning box/border)
-                drawCircle(
-                    color = activeColor.copy(alpha = (0.28f + glowFactor * 0.42f).coerceIn(0.25f, 0.90f)),
-                    radius = outerR,
-                    center = center,
-                    style = Stroke(width = (3.5f + speedLight.redIntensity * 3.0f) * unit)
-                )
-                drawCircle(
-                    color = activeColor.copy(alpha = (0.18f + glowFactor * 0.22f).coerceIn(0f, 0.55f)),
-                    radius = outerR - 4f * unit,
-                    center = center,
-                    style = Stroke(width = 8f * unit)
-                )
+                // Outer LED bezel ring: calm when stopped, bright rotating rainbow as needle lifts, red on overspeed
+                if (isRedAlert) {
+                    drawCircle(
+                        color = activeColor.copy(alpha = (0.35f + glowFactor * 0.45f).coerceIn(0.3f, 0.95f)),
+                        radius = outerR,
+                        center = center,
+                        style = Stroke(width = (4f + speedLight.redIntensity * 3.0f) * unit)
+                    )
+                    drawCircle(
+                        color = activeColor.copy(alpha = (0.20f + glowFactor * 0.25f).coerceIn(0f, 0.58f)),
+                        radius = outerR - 4f * unit,
+                        center = center,
+                        style = Stroke(width = 8f * unit)
+                    )
+                } else {
+                    // Subtle resting ring at 0 km/h
+                    drawCircle(
+                        color = Color(0x40A0BEFF),
+                        radius = outerR,
+                        center = center,
+                        style = Stroke(width = 3.0f * unit)
+                    )
+                    if (rainbowOn > 0.02f) {
+                        drawCircle(
+                            brush = haloBrush,
+                            radius = outerR - 2f * unit,
+                            center = center,
+                            style = Stroke(width = (6f + liftFactor * 7f) * unit)
+                        )
+                        drawCircle(
+                            brush = rainbowBrush,
+                            radius = outerR,
+                            center = center,
+                            style = Stroke(width = (3.4f + liftFactor * 2.2f) * unit),
+                            alpha = (0.25f + rainbowOn * 0.45f + liftFactor * 0.30f).coerceIn(0f, 1f)
+                        )
+                    }
+                }
 
-                // Inner reference ring synchronized subtly with active color
-                drawCircle(
-                    color = activeColor.copy(alpha = 0.20f),
-                    radius = innerR,
-                    center = center,
-                    style = Stroke(width = 2f * unit)
-                )
+                // Inner reference ring
+                if (isRedAlert) {
+                    drawCircle(
+                        color = activeColor.copy(alpha = 0.30f),
+                        radius = innerR,
+                        center = center,
+                        style = Stroke(width = 2.4f * unit)
+                    )
+                } else {
+                    drawCircle(
+                        color = Color(0x28A0BEFF),
+                        radius = innerR,
+                        center = center,
+                        style = Stroke(width = 1.8f * unit)
+                    )
+                    if (rainbowOn > 0.02f) {
+                        drawCircle(
+                            brush = rainbowBrush,
+                            radius = innerR,
+                            center = center,
+                            style = Stroke(width = (1.8f + liftFactor * 1.4f) * unit),
+                            alpha = (rainbowOn * 0.35f + liftFactor * 0.40f).coerceIn(0f, 0.85f)
+                        )
+                    }
+                }
 
                 // Track arc
                 val arcTopLeft = Offset(center.x - arcR, center.y - arcR)
                 val arcSize = Size(arcR * 2f, arcR * 2f)
                 drawArc(
-                    color = Color(0x28A0BEFF),
+                    color = if (isRedAlert) Color(0x33FF4D5A) else Color(0x26A0BEFF),
                     startAngle = START_ANGLE_DEG,
                     sweepAngle = SWEEP_ANGLE_DEG,
                     useCenter = false,
                     topLeft = arcTopLeft,
                     size = arcSize,
-                    style = Stroke(width = arcStroke, cap = StrokeCap.Round)
+                    style = Stroke(width = arcStroke * 0.78f, cap = StrokeCap.Round)
                 )
 
-                // Speed-responsive active arc + synchronized glow layer
-                val fraction = (animatedSpeed / MAX_SPEED).coerceIn(0f, 1f)
+                // Active rainbow arc rises right behind the needle as speed climbs
                 val activeSweep = SWEEP_ANGLE_DEG * fraction
                 if (activeSweep > 0.5f) {
-                    val arcBrush = Brush.linearGradient(
-                        colors = SpeedColorEngine.arcGradientColors(animatedSpeed.toDouble()),
-                        start = Offset(center.x - arcR, center.y + arcR * 0.6f),
-                        end = Offset(center.x + arcR, center.y - arcR * 0.6f)
-                    )
+                    val activeArcBrush = if (isRedAlert) {
+                        Brush.linearGradient(
+                            colors = SpeedColorEngine.arcGradientColors(animatedSpeed.toDouble()),
+                            start = Offset(center.x - arcR, center.y + arcR * 0.6f),
+                            end = Offset(center.x + arcR, center.y - arcR * 0.6f)
+                        )
+                    } else {
+                        rainbowBrush
+                    }
                     drawArc(
-                        brush = arcBrush,
+                        brush = activeArcBrush,
                         startAngle = START_ANGLE_DEG,
                         sweepAngle = activeSweep,
                         useCenter = false,
                         topLeft = arcTopLeft,
                         size = arcSize,
-                        style = Stroke(width = arcStroke * 1.9f, cap = StrokeCap.Round),
-                        alpha = (0.20f + glowFactor * 0.30f).coerceIn(0.15f, 0.55f)
+                        style = Stroke(width = arcStroke * 2.0f, cap = StrokeCap.Round),
+                        alpha = (0.28f + glowFactor * 0.32f).coerceIn(0.24f, 0.68f)
                     )
                     drawArc(
-                        brush = arcBrush,
+                        brush = activeArcBrush,
                         startAngle = START_ANGLE_DEG,
                         sweepAngle = activeSweep,
                         useCenter = false,
                         topLeft = arcTopLeft,
                         size = arcSize,
-                        style = Stroke(width = arcStroke, cap = StrokeCap.Round)
+                        style = Stroke(width = arcStroke * 1.15f, cap = StrokeCap.Round)
                     )
                 }
 
-                // Ticks & speed labels (0..220 km/h, 120+ marked subtly in red)
+                // Ticks & speed labels: unpassed ticks stay muted; ticks passed by the rising needle ignite in rainbow!
                 val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     textSize = 14.5f * unit
                     textAlign = android.graphics.Paint.Align.CENTER
                     isFakeBoldText = true
                 }
                 for (v in 0..220 step 10) {
-                    val rad = ((START_ANGLE_DEG + SWEEP_ANGLE_DEG * v / MAX_SPEED) * PI / 180.0)
+                    val frac = v / MAX_SPEED
+                    val rad = ((START_ANGLE_DEG + SWEEP_ANGLE_DEG * frac) * PI / 180.0)
                     val major = v % 20 == 0
                     val isRedZone = v >= 120
+                    val passedByNeedle = animatedSpeed >= v && animatedSpeed > 0.5f
                     val r1 = 149f * unit
                     val r2 = if (major) 138f * unit else 143f * unit
+                    val tickHue = ((frac * 320f) + rainbowAngle * 0.35f) % 360f
+                    val rainbowTick = Color.hsv(tickHue, 0.92f, 1.0f)
                     val tickColor = when {
                         isRedZone && isRedAlert -> activeColor
-                        isRedZone -> Color(0xCCFF4D5A)
-                        major -> tickMajorColor
-                        else -> tickMinorColor
+                        isRedAlert && passedByNeedle -> Color(0xFFFF4D5A)
+                        passedByNeedle -> rainbowTick
+                        isRedZone -> Color(0x99FF4D5A)
+                        major -> tickMajorColor.copy(alpha = 0.72f)
+                        else -> tickMinorColor.copy(alpha = 0.45f)
                     }
                     drawLine(
                         color = tickColor,
                         start = Offset(center.x + r1 * cos(rad).toFloat(), center.y + r1 * sin(rad).toFloat()),
                         end = Offset(center.x + r2 * cos(rad).toFloat(), center.y + r2 * sin(rad).toFloat()),
-                        strokeWidth = (if (major) 2.6f else 1.5f) * unit,
+                        strokeWidth = (if (major && passedByNeedle) 3.4f else if (major) 2.6f else 1.6f) * unit,
                         cap = StrokeCap.Round
                     )
                     if (major) {
                         val lr = 117f * unit
-                        textPaint.color = (if (isRedZone) Color(0xFFFF7A85) else Color(0xFFDCE8FF)).toArgb()
+                        textPaint.color = when {
+                            isRedZone && isRedAlert -> Color(0xFFFF9AA3).toArgb()
+                            passedByNeedle -> Color.hsv(tickHue, 0.58f, 1.0f).toArgb()
+                            isRedZone -> Color(0xBBFF7A85).toArgb()
+                            else -> Color(0xBBDCE8FF).toArgb()
+                        }
                         drawContext.canvas.nativeCanvas.drawText(
                             v.toString(),
                             center.x + lr * cos(rad).toFloat(),
@@ -288,34 +403,52 @@ fun SpeedometerGauge(
                     }
                 }
 
-                // Synchronized speed-responsive RGB / progressive RED inner needle
+                // Needle: crisp white when parked at 0; ignites into glowing luminous Rainbow as it rises!
                 val needleRad = ((START_ANGLE_DEG + SWEEP_ANGLE_DEG * fraction) * PI / 180.0)
-                val n1 = 124f * unit
-                val n2 = 160f * unit
+                val n1 = 122f * unit
+                val n2 = 164f * unit
                 val nStart = Offset(center.x + n1 * cos(needleRad).toFloat(), center.y + n1 * sin(needleRad).toFloat())
                 val nEnd = Offset(center.x + n2 * cos(needleRad).toFloat(), center.y + n2 * sin(needleRad).toFloat())
+                val needleHue = ((fraction * 320f) + rainbowAngle * 0.45f) % 360f
+                val needleGlow = if (isRedAlert) activeColor else Color.hsv(needleHue, 0.96f, 1.0f)
+                if (isRedAlert || rainbowOn > 0.02f) {
+                    drawLine(
+                        brush = if (isRedAlert) Brush.linearGradient(listOf(activeColor, activeSecondary), nStart, nEnd) else rainbowBrush,
+                        start = nStart,
+                        end = nEnd,
+                        strokeWidth = (12f + liftFactor * 7f + speedLight.redIntensity * 4f) * unit,
+                        cap = StrokeCap.Round,
+                        alpha = if (isRedAlert) 0.72f else (0.35f + liftFactor * 0.48f)
+                    )
+                    drawLine(
+                        color = if (isRedAlert) Color(0xFFFFD6DA) else needleGlow,
+                        start = nStart,
+                        end = nEnd,
+                        strokeWidth = (5.2f + liftFactor * 1.4f) * unit,
+                        cap = StrokeCap.Round
+                    )
+                }
                 drawLine(
-                    color = activeColor.copy(alpha = (0.35f + glowFactor * 0.45f).coerceIn(0.3f, 0.85f)),
+                    color = Color.White,
                     start = nStart,
                     end = nEnd,
-                    strokeWidth = (11f + speedLight.redIntensity * 5f) * unit,
-                    cap = StrokeCap.Round
-                )
-                drawLine(
-                    color = if (isRedAlert) Color(0xFFFFD6DA) else activeColor,
-                    start = nStart,
-                    end = nEnd,
-                    strokeWidth = 5f * unit,
+                    strokeWidth = 3.2f * unit,
                     cap = StrokeCap.Round
                 )
                 drawCircle(
-                    color = activeSecondary,
-                    radius = 5.5f * unit,
+                    color = if (isRedAlert) activeSecondary else if (rainbowOn > 0.02f) needleGlow else Color.White,
+                    radius = (5.2f + liftFactor * 2.0f) * unit,
                     center = nEnd
                 )
             }
 
-            // Center digital readout synchronized with live RGB / progressive RED glow
+            // Center digital readout: crisp white when idle, subtly tinted by rising rainbow / red alert
+            val readoutHue = ((animatedSpeed / MAX_SPEED) * 320f + rainbowAngle * 0.35f) % 360f
+            val unitTint = when {
+                isRedAlert -> activeColor
+                animatedSpeed > 0.5f -> Color.hsv(readoutHue, 0.78f, 1.0f)
+                else -> Color(0xB8CFE0FF)
+            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(bottom = gaugeSize * 0.14f)
@@ -326,12 +459,16 @@ fun SpeedometerGauge(
                         fontSize = numSp,
                         lineHeight = numSp * 1.05f
                     ),
-                    color = if (isRedAlert) activeColor else Color.White.copy(alpha = 0.96f)
+                    color = when {
+                        isRedAlert -> activeColor
+                        animatedSpeed > 15f -> Color.hsv(readoutHue, 0.22f, 1.0f)
+                        else -> Color.White.copy(alpha = 0.98f)
+                    }
                 )
                 Text(
                     text = unitLabel,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = unitSp, fontWeight = FontWeight.SemiBold),
-                    color = activeColor.copy(alpha = 0.90f)
+                    color = unitTint
                 )
             }
 

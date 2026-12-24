@@ -313,10 +313,10 @@ fun DashboardScreen(
                 ) {
                     widgetOrder.forEachIndexed { idx, widgetId ->
                         val weight = when (widgetId) {
-                            DashboardWidgetId.AVATAR -> 1.12f
-                            DashboardWidgetId.METRICS -> 0.95f
-                            DashboardWidgetId.SPEEDOMETER -> 2.05f
-                            DashboardWidgetId.MAP -> 0.95f
+                            DashboardWidgetId.AVATAR -> state.config.avatarSizeWeight.coerceIn(0.55f, 2.20f)
+                            DashboardWidgetId.METRICS -> state.config.metricsSizeWeight.coerceIn(0.55f, 2.20f)
+                            DashboardWidgetId.SPEEDOMETER -> state.config.speedoSizeWeight.coerceIn(0.55f, 2.20f)
+                            DashboardWidgetId.MAP -> state.config.mapSizeWeight.coerceIn(0.55f, 2.20f)
                         }
                         key(widgetId) {
                             ArrangeWidgetSlot(
@@ -364,6 +364,10 @@ fun DashboardScreen(
                         .fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val speedoW = state.config.speedoSizeWeight.coerceIn(0.55f, 2.20f)
+                    val avatarW = state.config.avatarSizeWeight.coerceIn(0.55f, 2.20f)
+                    val mapW = state.config.mapSizeWeight.coerceIn(0.55f, 2.20f)
+                    val bottomRowW = maxOf(avatarW, mapW).coerceIn(0.75f, 1.90f)
                     SpeedometerGauge(
                         speedKmh = state.speedKmh,
                         limitKmh = state.effectiveLimitKmh,
@@ -382,7 +386,7 @@ fun DashboardScreen(
                         bluetoothDeviceName = state.bluetoothDeviceName,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1.35f)
+                            .weight(speedoW)
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -403,10 +407,11 @@ fun DashboardScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(0.95f),
+                            .weight(bottomRowW),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         pair.forEachIndexed { idx, wId ->
+                            val itemWeight = if (wId == DashboardWidgetId.AVATAR) avatarW else mapW
                             key(wId) {
                                 ArrangeWidgetSlot(
                                     idKey = wId.key,
@@ -425,7 +430,7 @@ fun DashboardScreen(
                                         } else false
                                     },
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .weight(itemWeight)
                                         .fillMaxHeight()
                                 ) {
                                     RenderDashboardWidget(wId)

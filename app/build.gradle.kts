@@ -74,7 +74,8 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.play.services.maps)
-    implementation(libs.maps.compose)
+    implementation(libs.osmdroid.android)
+    // implementation(libs.play.services.maps)
+    // implementation(libs.maps.compose)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

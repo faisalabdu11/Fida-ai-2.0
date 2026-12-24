@@ -1,10 +1,10 @@
 package com.fida.carfix10.service
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,6 +15,7 @@ import android.speech.SpeechRecognizer
 
 /**
  * Repaired native Android SpeechRecognizer helper.
+ * - Explicitly inspects installed RecognitionService components for car head units
  * - Prevents duplicate submissions with session generation + delivered flag
  * - Recovers cleanly from ERROR_RECOGNIZER_BUSY / ERROR_CLIENT by recreating recognizer
  * - Emits live partial transcription and clear normalized error codes
@@ -39,7 +40,41 @@ class SpeechHelper(
     private var isListeningFlag = false
     private var pendingStart: Runnable? = null
 
-    fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(ctx)
+    fun installedServiceComponents(): List<ComponentName> {
+        return runCatching {
+            val resolved = ctx.packageManager.queryIntentServices(
+                Intent("android.speech.RecognitionService"),
+                0
+            )
+            resolved.mapNotNull { info ->
+                val si = info.serviceInfo ?: return@mapNotNull null
+                ComponentName(si.packageName, si.name)
+            }.sortedBy { cn ->
+                when (cn.packageName) {
+                    "com.google.android.googlequicksearchbox" -> 0
+                    "com.google.android.tts" -> 1
+                    else -> 2
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun installedServicePackages(): String {
+        val list = installedServiceComponents().map { it.packageName }.distinct()
+        return if (list.isEmpty()) "none" else list.joinToString(",")
+    }
+
+    fun hasDialogRecognizer(): Boolean {
+        return runCatching {
+            ctx.packageManager.queryIntentActivities(
+                Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH),
+                0
+            ).isNotEmpty()
+        }.getOrDefault(false)
+    }
+
+    fun isAvailable(): Boolean =
+        SpeechRecognizer.isRecognitionAvailable(ctx) || installedServiceComponents().isNotEmpty()
 
     fun hasMicPermission(): Boolean =
         ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -74,7 +109,14 @@ class SpeechHelper(
                 activeGen = myGen
                 resultDelivered = false
                 lastPartialText = ""
-                val sr = ensureRecognizer()
+                val sr = runCatching { ensureRecognizer() }.getOrNull()
+                if (sr == null) {
+                    activeGen = -1
+                    isListeningFlag = false
+                    onListeningChanged(false)
+                    onError("VOICE_UNAVAILABLE")
+                    return@Runnable
+                }
                 val intent = createRecognizerIntent(languageTag, includeHeadlessExtras = true)
                 isListeningFlag = true
                 onPartialText("")
@@ -83,7 +125,7 @@ class SpeechHelper(
                     sr.startListening(intent)
                 }.onFailure {
                     // Recreate recognizer once if the binder died or threw
-                    recreateRecognizer()
+                    runCatching { recreateRecognizer() }
                     runCatching { recognizer?.startListening(intent) }.onFailure {
                         activeGen = -1
                         isListeningFlag = false
@@ -135,12 +177,22 @@ class SpeechHelper(
     private fun recreateRecognizer() {
         runCatching { recognizer?.destroy() }
         recognizer = null
-        ensureRecognizer()
+        runCatching { ensureRecognizer() }
     }
 
     private fun ensureRecognizer(): SpeechRecognizer {
         recognizer?.let { return it }
-        return SpeechRecognizer.createSpeechRecognizer(ctx).also { sr ->
+        val explicit = installedServiceComponents().firstOrNull()
+        val created = if (!SpeechRecognizer.isRecognitionAvailable(ctx) && explicit != null) {
+            SpeechRecognizer.createSpeechRecognizer(ctx, explicit)
+        } else {
+            runCatching { SpeechRecognizer.createSpeechRecognizer(ctx) }
+                .getOrElse {
+                    if (explicit != null) SpeechRecognizer.createSpeechRecognizer(ctx, explicit)
+                    else throw it
+                }
+        }
+        return created.also { sr ->
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
@@ -226,7 +278,9 @@ class SpeechHelper(
                         }
                         SpeechRecognizer.ERROR_CLIENT -> {
                             recreateRecognizer()
-                            null
+                            if (!resultDelivered) {
+                                if (installedServiceComponents().isEmpty()) "VOICE_UNAVAILABLE" else "VOICE_BUSY"
+                            } else null
                         }
                         SpeechRecognizer.ERROR_NO_MATCH,
                         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "VOICE_NO_MATCH"

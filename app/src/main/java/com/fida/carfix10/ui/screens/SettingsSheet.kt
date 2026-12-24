@@ -225,6 +225,48 @@ fun SettingsSheet(
                 )
             }
 
+            // DASHBOARD BAR SIZES
+            SectionHeader(str.sectionPanelSizes)
+            PanelSizeSliderRow(
+                label = str.panelSizeAvatar,
+                value = cfg.avatarSizeWeight,
+                accent = palette.accent1,
+                testTag = "size_slider_avatar"
+            ) { v -> onUpdateConfig { it.copy(avatarSizeWeight = v) } }
+            PanelSizeSliderRow(
+                label = str.panelSizeSpeedo,
+                value = cfg.speedoSizeWeight,
+                accent = palette.accent2,
+                testTag = "size_slider_speedo"
+            ) { v -> onUpdateConfig { it.copy(speedoSizeWeight = v) } }
+            PanelSizeSliderRow(
+                label = str.panelSizeMetrics,
+                value = cfg.metricsSizeWeight,
+                accent = palette.accent3,
+                testTag = "size_slider_metrics"
+            ) { v -> onUpdateConfig { it.copy(metricsSizeWeight = v) } }
+            PanelSizeSliderRow(
+                label = str.panelSizeMap,
+                value = cfg.mapSizeWeight,
+                accent = palette.ok,
+                testTag = "size_slider_map"
+            ) { v -> onUpdateConfig { it.copy(mapSizeWeight = v) } }
+            Spacer(modifier = Modifier.height(6.dp))
+            SecondarySettingsButton(
+                text = str.panelSizeReset,
+                onClick = {
+                    onUpdateConfig {
+                        it.copy(
+                            avatarSizeWeight = 1.75f,
+                            metricsSizeWeight = 0.90f,
+                            speedoSizeWeight = 1.42f,
+                            mapSizeWeight = 0.93f
+                        )
+                    }
+                },
+                modifier = Modifier.testTag("reset_panel_sizes_button")
+            )
+
             // GPS CHECK
             SectionHeader(str.sectionGpsCheck)
             PrimaryGradientButton(
@@ -516,6 +558,39 @@ private fun RgbSliderRow(label: String, value: Int, color: Color, onValueChange:
             onValueChange = { onValueChange(it.toInt()) },
             valueRange = 0f..255f,
             colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color)
+        )
+    }
+}
+
+@Composable
+private fun PanelSizeSliderRow(
+    label: String,
+    value: Float,
+    accent: Color,
+    testTag: String,
+    onValueChange: (Float) -> Unit
+) {
+    val palette = LocalFidaPalette.current
+    val pct = (value * 100f).toInt()
+    Column(modifier = Modifier.padding(vertical = 2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = label, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+            Text(
+                text = "$pct%",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = accent
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = { onValueChange(it.coerceIn(0.55f, 2.20f)) },
+            valueRange = 0.55f..2.20f,
+            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+            modifier = Modifier.testTag(testTag)
         )
     }
 }

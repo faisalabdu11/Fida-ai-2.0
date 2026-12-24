@@ -97,6 +97,8 @@ class MainActivity : ComponentActivity() {
                 viewModel.voiceFallbackEvents.collect { langTag ->
                     runCatching {
                         speechIntentLauncher.launch(SpeechHelper.createRecognizerIntent(langTag))
+                    }.onFailure {
+                        viewModel.onSystemSpeechDialogUnavailable()
                     }
                 }
             }

@@ -91,20 +91,10 @@ import com.fida.carfix10.data.AvatarPose
 import com.fida.carfix10.data.GeoPoint
 import com.fida.carfix10.data.PermStatus
 import com.fida.carfix10.data.VoiceState
-import com.fida.carfix10.ui.theme.GoogleMapStyles
 import com.fida.carfix10.ui.theme.LocalFidaPalette
 import com.fida.carfix10.ui.theme.SpeedColorEngine
 import com.fida.carfix10.ui.theme.hslToColor
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.MapStyleOptions
-import com.google.maps.android.compose.GoogleMap
-import com.google.maps.android.compose.MapProperties
-import com.google.maps.android.compose.MapType
-import com.google.maps.android.compose.MapUiSettings
-import com.google.maps.android.compose.Polyline
-import com.google.maps.android.compose.rememberCameraPositionState
+import com.fida.carfix10.data.MapLayerType
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.max
@@ -295,8 +285,8 @@ fun NavigateTile(
     speedKmh: Double,
     trailPoints: List<GeoPoint>,
     activeRoutePoints: List<GeoPoint>,
-    hasMapsApiKey: Boolean,
-    mapsAuthFailed: Boolean,
+    hasMapsApiKey: Boolean = true,
+    mapsAuthFailed: Boolean = false,
     nightMode: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -322,24 +312,24 @@ fun NavigateTile(
     val rgbColor = if (speedLight.isRedAlert) speedLight.primaryColor else hslToColor(rgbAngle, 1f, 0.62f)
     val shape = RoundedCornerShape(16.dp)
     val hasValidGps = lat != 0.0 || lon != 0.0
-    val currentLatLng = remember(lat, lon) {
-        if (hasValidGps) LatLng(lat, lon) else LatLng(24.7136, 46.6753)
-    }
-    val useRealGoogleMap = hasMapsApiKey
-
-    val cameraState = rememberCameraPositionState {
-        position = CameraPosition.fromLatLngZoom(currentLatLng, if (hasValidGps) 15.2f else 4.5f)
-    }
-
-    LaunchedEffect(lat, lon, bearing, useRealGoogleMap) {
-        if (useRealGoogleMap && hasValidGps) {
-            val cam = CameraPosition.Builder()
-                .target(LatLng(lat, lon))
-                .zoom(15.2f)
-                .bearing(if (bearing >= 0f && speedKmh > 6.0) bearing else cameraState.position.bearing)
-                .tilt(if (speedKmh > 6.0) 35f else 0f)
-                .build()
-            cameraState.animate(CameraUpdateFactory.newCameraPosition(cam), durationMs = 450)
+    val displayLat = if (hasValidGps) lat else 24.7136
+    val displayLon = if (hasValidGps) lon else 46.6753
+    val miniRoutes = remember(activeRoutePoints) {
+        if (activeRoutePoints.size >= 2) {
+            listOf(
+                com.fida.carfix10.data.NavRoute(
+                    polyline = activeRoutePoints,
+                    distanceMeters = 0,
+                    distanceText = "",
+                    durationSeconds = 0,
+                    durationText = "",
+                    etaText = "",
+                    summary = "",
+                    steps = emptyList()
+                )
+            )
+        } else {
+            emptyList()
         }
     }
 
@@ -350,229 +340,78 @@ fun NavigateTile(
             .border(1.dp, palette.borderSoft, shape)
             .testTag("navigate_tile")
     ) {
-        if (useRealGoogleMap) {
-            val mapStyle = remember(nightMode) {
-                if (nightMode) MapStyleOptions(GoogleMapStyles.DARK_AUTOMOTIVE_JSON) else null
-            }
-            val mapProps = remember(mapStyle) {
-                MapProperties(
-                    mapType = MapType.NORMAL,
-                    isMyLocationEnabled = false,
-                    isTrafficEnabled = true,
-                    isBuildingEnabled = true,
-                    mapStyleOptions = mapStyle
-                )
-            }
-            val uiSettings = remember {
-                MapUiSettings(
-                    compassEnabled = false,
-                    mapToolbarEnabled = false,
-                    myLocationButtonEnabled = false,
-                    rotationGesturesEnabled = false,
-                    scrollGesturesEnabled = false,
-                    scrollGesturesEnabledDuringRotateOrZoom = false,
-                    tiltGesturesEnabled = false,
-                    zoomControlsEnabled = false,
-                    zoomGesturesEnabled = false
-                )
-            }
+        OsmMapView(
+            centerLat = displayLat,
+            centerLon = displayLon,
+            zoomLevel = if (hasValidGps) 15.5 else 5.0,
+            bearing = if (bearing >= 0f && speedKmh > 6.0) bearing else -1f,
+            nightMode = nightMode,
+            mapLayerType = MapLayerType.NORMAL,
+            interactive = false,
+            followUser = hasValidGps,
+            trailPoints = trailPoints,
+            navRoutes = miniRoutes,
+            activeRouteIndex = 0,
+            routeColor = rgbColor,
+            destinationLabel = "",
+            nearbyPlaces = emptyList(),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("mini_osm_map")
+        )
 
-            GoogleMap(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("mini_google_map"),
-                cameraPositionState = cameraState,
-                properties = mapProps,
-                uiSettings = uiSettings,
-                onMapClick = { onClick() }
-            ) {
-                // Real recorded GPS trail with glowing RGB color
-                if (trailPoints.size >= 2) {
-                    val pts = trailPoints.map { LatLng(it.lat, it.lon) }
-                    Polyline(
-                        points = pts,
-                        color = rgbColor.copy(alpha = 0.35f),
-                        width = 18f
-                    )
-                    Polyline(
-                        points = pts,
-                        color = rgbColor,
-                        width = 8f
-                    )
-                }
+        // Subtle dark tint vignette + RGB vehicle arrow centered on the live OpenStreetMap
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val center = Offset(w / 2f, h / 2f)
 
-                // Active Google Directions route with glowing RGB color
-                if (activeRoutePoints.size >= 2) {
-                    val pts = activeRoutePoints.map { LatLng(it.lat, it.lon) }
-                    Polyline(
-                        points = pts,
-                        color = rgbColor.copy(alpha = 0.35f),
-                        width = 20f
-                    )
-                    Polyline(
-                        points = pts,
-                        color = rgbColor,
-                        width = 10f
-                    )
-                }
-            }
-
-            // Subtle dark tint vignette + RGB vehicle arrow centered on the live Google Map
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val center = Offset(w / 2f, h / 2f)
-
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color.Transparent, Color(0x55070B16)),
-                        center = center,
-                        radius = maxOf(w, h) * 0.7f
-                    )
-                )
-
-                val arrowPivot = Offset(w * 0.5f, h * 0.52f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(rgbColor.copy(alpha = 0.6f), Color.Transparent),
-                        center = arrowPivot,
-                        radius = 34f
-                    ),
-                    radius = 34f,
-                    center = arrowPivot
-                )
-                val rotDeg = if (bearing >= 0f && speedKmh <= 6.0) bearing else 0f
-                rotate(degrees = rotDeg, pivot = arrowPivot) {
-                    val arrow = Path().apply {
-                        moveTo(arrowPivot.x, arrowPivot.y - 18f)
-                        lineTo(arrowPivot.x + 12f, arrowPivot.y + 12f)
-                        lineTo(arrowPivot.x, arrowPivot.y + 6f)
-                        lineTo(arrowPivot.x - 12f, arrowPivot.y + 12f)
-                        close()
-                    }
-                    val arrowBrush = Brush.linearGradient(
-                        colors = listOf(
-                            rgbColor,
-                            hslToColor(rgbAngle + 120f, 1f, 0.62f)
-                        ),
-                        start = Offset(arrowPivot.x - 12f, arrowPivot.y + 12f),
-                        end = Offset(arrowPivot.x + 12f, arrowPivot.y - 18f)
-                    )
-                    drawPath(path = arrow, brush = arrowBrush)
-                    drawPath(path = arrow, color = Color.White, style = Stroke(width = 2.2f))
-                }
-            }
-        } else {
-            // Honest fallback telemetry grid when API key is missing or unauthorized (no fake roads)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val center = Offset(w / 2f, h / 2f)
-
-                val gridColor = Color(0x2B96B4FF)
-                for (yFrac in listOf(0.2f, 0.4f, 0.6f, 0.8f)) {
-                    drawLine(gridColor, Offset(0f, h * yFrac), Offset(w, h * yFrac), strokeWidth = 1.5f)
-                }
-                for (xFrac in listOf(0.25f, 0.5f, 0.75f)) {
-                    drawLine(gridColor, Offset(w * xFrac, 0f), Offset(w * xFrac, h), strokeWidth = 1.5f)
-                }
-                drawCircle(
-                    color = Color(0x268FA3C4),
-                    radius = minOf(w, h) * 0.36f,
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.Transparent, Color(0x55070B16)),
                     center = center,
-                    style = Stroke(width = 1.5f)
+                    radius = maxOf(w, h) * 0.7f
                 )
+            )
 
-                // Draw ONLY real recorded GPS trail when available (no fake preview road)
-                if (trailPoints.size >= 2) {
-                    val routePath = Path()
-                    val minLat = trailPoints.minOf { it.lat }
-                    val maxLat = trailPoints.maxOf { it.lat }
-                    val minLon = trailPoints.minOf { it.lon }
-                    val maxLon = trailPoints.maxOf { it.lon }
-                    val spanLat = max(0.0004, maxLat - minLat)
-                    val spanLon = max(0.0004, maxLon - minLon)
-                    val padX = w * 0.16f
-                    val padY = h * 0.18f
-                    val mapW = w - padX * 2f
-                    val mapH = h - padY * 2f
-                    trailPoints.forEachIndexed { idx, pt ->
-                        val x = padX + (((pt.lon - minLon) / spanLon).toFloat() * mapW)
-                        val y = padY + ((1f - ((pt.lat - minLat) / spanLat).toFloat()) * mapH)
-                        if (idx == 0) routePath.moveTo(x, y) else routePath.lineTo(x, y)
-                    }
-                    val rgbBrush = Brush.linearGradient(
-                        colors = listOf(
-                            rgbColor,
-                            hslToColor(rgbAngle + 120f, 1f, 0.62f),
-                            hslToColor(rgbAngle + 240f, 1f, 0.62f)
-                        ),
-                        start = Offset(0f, h),
-                        end = Offset(w, 0f)
-                    )
-                    drawPath(
-                        path = routePath,
-                        brush = rgbBrush,
-                        style = Stroke(width = 14f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                        alpha = 0.25f
-                    )
-                    drawPath(
-                        path = routePath,
-                        brush = rgbBrush,
-                        style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
+            val arrowPivot = Offset(w * 0.5f, h * 0.52f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(rgbColor.copy(alpha = 0.6f), Color.Transparent),
+                    center = arrowPivot,
+                    radius = 34f
+                ),
+                radius = 34f,
+                center = arrowPivot
+            )
+            val rotDeg = if (bearing >= 0f && speedKmh <= 6.0) bearing else 0f
+            rotate(degrees = rotDeg, pivot = arrowPivot) {
+                val arrow = Path().apply {
+                    moveTo(arrowPivot.x, arrowPivot.y - 18f)
+                    lineTo(arrowPivot.x + 12f, arrowPivot.y + 12f)
+                    lineTo(arrowPivot.x, arrowPivot.y + 6f)
+                    lineTo(arrowPivot.x - 12f, arrowPivot.y + 12f)
+                    close()
                 }
-
-                val arrowPivot = Offset(w * 0.5f, h * 0.55f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(rgbColor.copy(alpha = 0.55f), Color.Transparent),
-                        center = arrowPivot,
-                        radius = 36f
+                val arrowBrush = Brush.linearGradient(
+                    colors = listOf(
+                        rgbColor,
+                        hslToColor(rgbAngle + 120f, 1f, 0.62f)
                     ),
-                    radius = 36f,
-                    center = arrowPivot
+                    start = Offset(arrowPivot.x - 12f, arrowPivot.y + 12f),
+                    end = Offset(arrowPivot.x + 12f, arrowPivot.y - 18f)
                 )
-                val rotDeg = if (bearing >= 0f) bearing else 0f
-                rotate(degrees = rotDeg, pivot = arrowPivot) {
-                    val arrow = Path().apply {
-                        moveTo(arrowPivot.x, arrowPivot.y - 20f)
-                        lineTo(arrowPivot.x + 14f, arrowPivot.y + 13f)
-                        lineTo(arrowPivot.x, arrowPivot.y + 7f)
-                        lineTo(arrowPivot.x - 14f, arrowPivot.y + 13f)
-                        close()
-                    }
-                    drawPath(path = arrow, color = rgbColor)
-                    drawPath(path = arrow, color = Color.White, style = Stroke(width = 2.4f))
-                }
+                drawPath(path = arrow, brush = arrowBrush)
+                drawPath(path = arrow, color = Color.White, style = Stroke(width = 2.2f))
             }
         }
 
-        // Transparent tap target above the MapView so tapping reliably opens the full in-app Google Map
+        // Transparent tap target above the MapView so tapping reliably opens the full in-app OpenStreetMap
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(onClick = onClick)
         )
-
-        if (mapsAuthFailed || !hasMapsApiKey) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xD9350D14))
-                    .border(1.dp, palette.bad.copy(alpha = 0.85f), RoundedCornerShape(50))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = if (!hasMapsApiKey) "MAPS KEY" else "KEY AUTH",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                    color = Color(0xFFFFC1CC),
-                    maxLines = 1
-                )
-            }
-        }
 
         Column(
             modifier = Modifier
